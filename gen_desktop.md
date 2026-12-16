@@ -1,6 +1,5 @@
-# gen-desktop 1.0 — Complete Source (current feature set)
+# gen-desktop 1.0 — Complete Source
 
-Rewritten to match the current manual: **board files**, **interaction profiles**, **state/connectors/durability**, the **mobile** kind, the **28-library catalog** with conformance levels, the **plugin mandate**, `libs`/`conform` commands, `--board`, and the expanded asset/image pipeline. The dependency contract is unchanged: missing tools are fatal unless `--download` authorizes acquisition.
 
 ```
 gen-desktop/
