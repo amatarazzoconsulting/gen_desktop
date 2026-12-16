@@ -1,14 +1,19 @@
-# gen-desktop 1.0 — Complete Source
+# gen-desktop 1.0 — Complete Source (current feature set)
 
-**New guarantee:** every external tool, library, and component is checked *before* work begins. Missing dependencies are **fatal** with an actionable diagnostic — unless `--download` authorizes acquisition, in which case they are fetched, verified, cached, and used.
+Rewritten to match the current manual: **board files**, **interaction profiles**, **state/connectors/durability**, the **mobile** kind, the **28-library catalog** with conformance levels, the **plugin mandate**, `libs`/`conform` commands, `--board`, and the expanded asset/image pipeline. The dependency contract is unchanged: missing tools are fatal unless `--download` authorizes acquisition.
 
 ```
 gen-desktop/
 ├── pyproject.toml
 └── src/cppux_build/
     ├── __init__.py  __main__.py  errors.py  log.py  paths.py
-    ├── deps.py            ← dependency gate + --download
-    ├── loader.py  schema.py  validate.py  toolchain.py  abi.py
+    ├── deps.py                 dependency gate + --download
+    ├── loader.py  schema.py  validate.py
+    ├── board.py                NEW  hardware description
+    ├── interaction.py          NEW  input model
+    ├── state.py                NEW  persistence, connector, durability
+    ├── libs.py                 NEW  28-library catalog + conformance
+    ├── toolchain.py  abi.py
     ├── cx/{__init__,lexer,ast,parser,semantic,emitter,bytecode,compiler,disasm}.py
     ├── hostabi.py  imports.py  acquire.py  assets.py  material.py
     ├── codegen.py  vmgen.py  build.py  boot.py
@@ -28,7 +33,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "gen-desktop"
 version = "1.0.0"
-description = "CPPUX 1.0 desktop compiler — AOT C++20 + embedded bytecode VM, packages, bootable images"
+description = "CPPUX 1.0 compiler - AOT C++20 + embedded VM, boards, packages, bootable images"
 requires-python = ">=3.11"
 dependencies = ["PyYAML>=6.0", "jsonschema>=4.0"]
 
@@ -131,13 +136,14 @@ class Log:
         code = p.wait(); self.command(str(cwd), cmd, code); self.fh.flush()
         return code
 
-    def close(self): self.fh.close()
+    def close(self):
+        if self.fh: self.fh.close(); self.fh = None
 ```
 
 ## `paths.py`
 
 ```python
-"""Path resolution: CLI > config > defaults."""
+"""Path resolution: CLI > board > config > defaults."""
 from __future__ import annotations
 from pathlib import Path
 
@@ -165,19 +171,12 @@ def runtime_path_ok(p: str) -> bool:
     return p.startswith("@exe") or Path(p).is_absolute()
 ```
 
-## `deps.py` — the dependency gate
+## `deps.py`
 
 ```python
-"""Missing tools/components are FATAL unless --download authorizes acquisition.
-
---download                → allow all downloadable items
---download a,b            → allow only named items
---download name=URL       → explicit source for an item
---download-from BASE      → tool index (tools.json) base URL
---download-dir DIR        → cache root (default ~/.cache/cppux/tools)
-"""
+"""Missing tools/components are FATAL unless --download authorizes acquisition."""
 from __future__ import annotations
-import hashlib, json, os, platform, shutil, stat, subprocess, sys, tarfile, urllib.request, zipfile
+import hashlib, json, platform, shutil, stat, subprocess, sys, tarfile, urllib.request, zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from .errors import CppuxError, EXIT_DEPS
@@ -186,17 +185,16 @@ from .errors import CppuxError, EXIT_DEPS
 @dataclass
 class Tool:
     name: str
-    kind: str = "tool"                       # tool | component | library | python
+    kind: str = "tool"
     platforms: tuple = ("linux", "windows", "macos")
-    hint: dict = field(default_factory=dict)  # package-manager hints
-    url: str = ""                            # {arch} {platform} {version} placeholders
+    hint: dict = field(default_factory=dict)
+    url: str = ""
     sha256: str = ""
-    exe: str = ""                            # binary name inside archive
+    exe: str = ""
     optional: bool = False
 
 
 REG: dict[str, Tool] = {
-    # ---- toolchain ----
     "g++": Tool("g++", hint={"apt": "g++", "dnf": "gcc-c++", "brew": "gcc"}),
     "clang++": Tool("clang++", hint={"apt": "clang", "dnf": "clang", "brew": "llvm"}),
     "cl": Tool("cl", platforms=("windows",), hint={"choco": "visualstudio2022buildtools"}),
@@ -204,25 +202,19 @@ REG: dict[str, Tool] = {
                   url="https://github.com/Kitware/CMake/releases/download/v3.29.0/cmake-3.29.0-{platform}-{arch}.tar.gz"),
     "pkg-config": Tool("pkg-config", hint={"apt": "pkg-config", "dnf": "pkgconf", "brew": "pkg-config"}),
     "make": Tool("make", hint={"apt": "make", "dnf": "make", "brew": "make"}),
-    # ---- components ----
-    "fontgen": Tool("fontgen", kind="component",
-                    hint={"source": "cppux-fontgen"},
+    "fontgen": Tool("fontgen", kind="component", hint={"source": "cppux-fontgen"},
                     url="https://github.com/amatarazzoconsulting/cppux-tools/releases/download/v1.0.0/fontgen-{platform}-{arch}.tar.gz"),
-    # ---- packaging ----
     "dpkg-deb": Tool("dpkg-deb", platforms=("linux",), hint={"apt": "dpkg-dev", "dnf": "dpkg"}),
     "rpmbuild": Tool("rpmbuild", platforms=("linux",), hint={"apt": "rpm", "dnf": "rpm-build"}),
-    "appimagetool": Tool("appimagetool", platforms=("linux",),
-                         url="https://github.com/AppImage/appimagetool/releases/download/1.0/appimagetool-{arch}.AppImage",
-                         exe="appimagetool"),
-    "flatpak-builder": Tool("flatpak-builder", platforms=("linux",),
-                            hint={"apt": "flatpak-builder", "dnf": "flatpak-builder"}),
+    "appimagetool": Tool("appimagetool", platforms=("linux",), exe="appimagetool",
+                         url="https://github.com/AppImage/appimagetool/releases/download/1.0/appimagetool-{arch}.AppImage"),
+    "flatpak-builder": Tool("flatpak-builder", platforms=("linux",), hint={"apt": "flatpak-builder", "dnf": "flatpak-builder"}),
     "snapcraft": Tool("snapcraft", platforms=("linux",), hint={"snap": "snapcraft"}),
     "makensis": Tool("makensis", hint={"apt": "nsis", "choco": "nsis", "brew": "makensis"}),
     "wix": Tool("wix", platforms=("windows",), hint={"choco": "wixtoolset"}),
     "hdiutil": Tool("hdiutil", platforms=("macos",), hint={"system": "macOS built-in"}),
     "pkgbuild": Tool("pkgbuild", platforms=("macos",), hint={"system": "macOS built-in"}),
     "podman": Tool("podman", hint={"apt": "podman", "dnf": "podman", "brew": "podman"}),
-    # ---- OS image ----
     "xorriso": Tool("xorriso", platforms=("linux",), hint={"apt": "xorriso", "dnf": "xorriso"}),
     "mksquashfs": Tool("mksquashfs", platforms=("linux",), hint={"apt": "squashfs-tools", "dnf": "squashfs-tools"}),
     "grub-mkimage": Tool("grub-mkimage", platforms=("linux",), hint={"apt": "grub-pc-bin", "dnf": "grub2-tools"}),
@@ -238,6 +230,7 @@ REG: dict[str, Tool] = {
     "dracut": Tool("dracut", platforms=("linux",), hint={"apt": "dracut", "dnf": "dracut"}, optional=True),
     "dd": Tool("dd", hint={"system": "coreutils"}),
     "cage": Tool("cage", platforms=("linux",), hint={"apt": "cage", "dnf": "cage"}, optional=True),
+    "dtc": Tool("dtc", platforms=("linux",), hint={"apt": "device-tree-compiler"}, optional=True),
 }
 
 PYTHON_PKGS = {"yaml": "PyYAML>=6.0", "jsonschema": "jsonschema>=4.0"}
@@ -253,7 +246,6 @@ def host_arch() -> str:
 
 
 def parse_download(value):
-    """None → disabled; 'all' → everything; 'a,b' / 'a=URL' → selective."""
     if value is None: return None
     if value == "all": return {"*": True}
     out = {}
@@ -310,8 +302,7 @@ def _download(name, args, log) -> str:
         idx = _index(args)
         if name in idx:
             url = idx[name].get("url", ""); sha = idx[name].get("sha256", sha)
-    if not url:
-        url = t.url
+    if not url: url = t.url
     if not url:
         raise CppuxError("E925", f"no download source for '{name}'; supply --download {name}=URL", EXIT_DEPS)
     url = url.format(arch=getattr(args, "arch", host_arch()), platform=host_platform(), version="1.0.0")
@@ -321,8 +312,8 @@ def _download(name, args, log) -> str:
     log.info(f"download tool {name} <- {url}")
     with urllib.request.urlopen(url, timeout=getattr(args, "download_timeout", 60)) as r:
         data = r.read()
-    cap = 512 * 1024 * 1024
-    if len(data) > cap: raise CppuxError("E434", f"{name} exceeds 512MB cap", EXIT_DEPS)
+    if len(data) > 512 * 1024 * 1024:
+        raise CppuxError("E434", f"{name} exceeds 512MB cap", EXIT_DEPS)
     payload.write_bytes(data)
     actual = hashlib.sha256(data).hexdigest()
     if sha and actual != sha and not getattr(args, "no_verify", False):
@@ -332,14 +323,13 @@ def _download(name, args, log) -> str:
     dest = bindir / exe
     if zipfile.is_zipfile(payload):
         with zipfile.ZipFile(payload) as z:
-            member = next((m for m in z.namelist() if Path(m).name == exe), None)
-            if member: dest.write_bytes(z.read(member))
+            m = next((m for m in z.namelist() if Path(m).name == exe), None)
+            if m: dest.write_bytes(z.read(m))
             else: z.extractall(root / name)
     elif tarfile.is_tarfile(payload):
         with tarfile.open(payload) as tf:
-            member = next((m for m in tf.getmembers() if Path(m.name).name == exe), None)
-            if member:
-                f = tf.extractfile(member); dest.write_bytes(f.read())
+            m = next((m for m in tf.getmembers() if Path(m.name).name == exe), None)
+            if m: dest.write_bytes(tf.extractfile(m).read())
             else: tf.extractall(root / name)
     else:
         dest.write_bytes(data)
@@ -351,13 +341,11 @@ def _download(name, args, log) -> str:
 
 
 def require(names, args, log, purpose="") -> dict[str, str]:
-    """Preflight. Missing → download if allowed, else fatal E920."""
     resolved, missing = {}, []
     plat = host_platform()
     for n in names:
         t = REG.get(n)
-        if t and plat not in t.platforms:
-            continue
+        if t and plat not in t.platforms: continue
         p = which(n, args)
         if p: resolved[n] = p; continue
         if allowed(n, args):
@@ -382,7 +370,6 @@ def require(names, args, log, purpose="") -> dict[str, str]:
 
 
 def ensure_python(args, log):
-    """Python deps must exist before YAML/schema parsing; --download may pip-install."""
     import importlib
     missing = []
     for mod in PYTHON_PKGS:
@@ -392,10 +379,9 @@ def ensure_python(args, log):
     if allowed("python", args) or allowed("*", args) or any(allowed(m, args) for m in missing):
         pkgs = " ".join(PYTHON_PKGS[m] for m in missing)
         log.info(f"installing python deps: {pkgs}")
-        rc = subprocess.call([sys.executable, "-m", "pip", "install", "--quiet", *pkgs.split()])
-        if rc != 0: raise CppuxError("E921", f"pip install failed for {pkgs}", EXIT_DEPS)
-        importlib.invalidate_caches()
-        return
+        if subprocess.call([sys.executable, "-m", "pip", "install", "--quiet", *pkgs.split()]) != 0:
+            raise CppuxError("E921", f"pip install failed for {pkgs}", EXIT_DEPS)
+        importlib.invalidate_caches(); return
     pkgs = " ".join(PYTHON_PKGS[m] for m in missing)
     raise CppuxError("E921", f"missing python packages: {pkgs}\n"
                              f"  install: pip install {pkgs}\n  or re-run with --download", EXIT_DEPS)
@@ -408,7 +394,7 @@ def doctor(args):
         if plat not in t.platforms: continue
         p = which(n, args)
         tag = "OK  " if p else ("opt " if t.optional else "MISS")
-        print(f"  {tag} {n:<20} {p or (t.hint.get({'linux':'apt','windows':'choco','macos':'brew'}[plat],''))}")
+        print(f"  {tag} {n:<20} {p or t.hint.get({'linux':'apt','windows':'choco','macos':'brew'}[plat],'')}")
     for mod, pkg in PYTHON_PKGS.items():
         try:
             __import__(mod); print(f"  OK   py:{mod}")
@@ -419,7 +405,7 @@ def doctor(args):
 ## `loader.py`
 
 ```python
-"""YAML load, overlay merge, profiles, tokens. Lazy imports so --download can install deps."""
+"""YAML load, overlay merge, board merge, profiles, tokens."""
 from __future__ import annotations
 import copy
 from pathlib import Path
@@ -459,8 +445,9 @@ def resolve_tokens(node, tokens, file=""):
     return node
 
 
-def load_definition(path: Path, profile=None) -> dict:
+def load_definition(path: Path, profile=None, board_path=None) -> dict:
     import yaml
+    from .board import load_board, apply_board
     base = path.parent
     text = path.read_text(encoding="utf-8")
     if "\t" in text: raise CppuxError("E002", "tab character is not allowed", file=str(path))
@@ -470,11 +457,15 @@ def load_definition(path: Path, profile=None) -> dict:
     for ext in doc.get("extends", []):
         merged = deep_merge(merged, load_definition(expand(ext, base)))
     merged = deep_merge(merged, doc)
+    bp = board_path or merged.get("board_file")
+    if bp:
+        merged = deep_merge(merged, load_board(expand(bp, base)))
     if profile:
         profs = merged.get("profiles", {})
         if profile not in profs: raise CppuxError("E003", f"unknown profile '{profile}'", file=str(path))
         merged = deep_merge(merged, profs[profile])
     merged = resolve_tokens(merged, merged.get("tokens", {}), str(path))
+    apply_board(merged)
     merged["__base__"] = str(base); merged["__file__"] = str(path)
     return merged
 
@@ -483,21 +474,510 @@ def script_entries(doc):
     return [{"source": s} if isinstance(s, str) else dict(s) for s in doc.get("scripts", [])]
 ```
 
+## `board.py` (new)
+
+```python
+"""Board files: the motherboard is part of the definition."""
+from __future__ import annotations
+from pathlib import Path
+from .errors import CppuxError
+
+FIELDS = {"id","soc","arch","cpu_flags","gpu","display","touch","modem","audio",
+          "sensors","power","kernel","drivers"}
+GPU_API = {"gl","vulkan","none"}
+
+
+def load_board(path: Path) -> dict:
+    import yaml
+    text = path.read_text(encoding="utf-8")
+    if "\t" in text: raise CppuxError("E002", "tab character is not allowed", file=str(path))
+    doc = yaml.safe_load(text) or {}
+    board = doc.get("board", doc)
+    if not isinstance(board, dict):
+        raise CppuxError("E222", "board file must contain a mapping", file=str(path))
+    unknown = set(board) - FIELDS
+    if unknown:
+        raise CppuxError("E222", f"unknown board keys: {', '.join(sorted(unknown))}", file=str(path))
+    if not board.get("id"):
+        raise CppuxError("E222", "board requires board.id", file=str(path))
+    return {"board": board, "__board_file__": str(path)}
+
+
+def apply_board(doc):
+    """Board supplies defaults for target, icons, audio, and image."""
+    b = doc.get("board")
+    if not b: return
+    t = doc.setdefault("target", {})
+    t.setdefault("platform", "linux")
+    t.setdefault("arch", b.get("arch", "x86_64"))
+    gpu = (b.get("gpu") or {}).get("api")
+    if gpu in GPU_API: t.setdefault("gpu", gpu)
+    disp = b.get("display") or {}
+    if disp:
+        ic = doc.setdefault("icons", {})
+        if "sizes" not in ic:
+            dpi = disp.get("dpi", 96)
+            ic["sizes"] = [24, 32] if dpi >= 300 else ([16, 24, 32] if dpi >= 160 else [16, 24])
+        tk = doc.setdefault("tokens", {}).setdefault("display", {})
+        for k in ("width","height","dpi","refresh_hz","rotation"):
+            if k in disp: tk.setdefault(k, disp[k])
+        if "safe_area" in disp:
+            doc.setdefault("mobile", {}).setdefault("safe_area", disp["safe_area"])
+    if b.get("audio"):
+        a = doc.setdefault("audio", {})
+        for k in ("rate","block"):
+            if k in b["audio"]: a.setdefault(k, b["audio"][k])
+    img = doc.setdefault("image", {})
+    if b.get("drivers"):
+        img["drivers"] = sorted(set(img.get("drivers", []) + ["board"]))
+    k = b.get("kernel") or {}
+    for src, dst in (("defconfig","kernel_defconfig"), ("dtb","kernel_dtb"), ("fragments","kernel_fragments")):
+        if src in k: img.setdefault(dst, k[src])
+
+
+def validate_board(doc, report, args=None):
+    b = doc.get("board")
+    if not b: return
+    t = doc.get("target", {})
+    if t.get("platform") not in ("linux", "auto"):
+        report.error("E222", "board files require target.platform: linux")
+    if b.get("arch") and t.get("arch") and b["arch"] != t["arch"]:
+        report.error("E222", f"board arch '{b['arch']}' conflicts with target arch '{t['arch']}'")
+    gpu = (b.get("gpu") or {}).get("api")
+    if gpu and t.get("gpu") not in (None, "none", gpu):
+        report.warn("W220", f"target.gpu '{t['gpu']}' overrides board gpu '{gpu}'")
+    d = b.get("display") or {}
+    for k in ("width","height"):
+        if k in d and (not isinstance(d[k], int) or d[k] <= 0):
+            report.error("E223", f"board.display.{k} must be a positive integer")
+    if d.get("dpi", 96) <= 0: report.error("E223", "board.display.dpi must be > 0")
+    if doc.get("kind") == "mobile" and not d:
+        report.error("E224", "mobile kind requires board.display geometry")
+    if (b.get("modem") or {}) and "telephony" not in doc.get("capabilities", {}):
+        report.warn("W221", "board has a modem but the telephony capability is not granted")
+
+
+def kernel_recipe(doc):
+    b = doc.get("board") or {}
+    k = b.get("kernel") or {}
+    return {"defconfig": k.get("defconfig"), "dtb": k.get("dtb"),
+            "fragments": k.get("fragments", []), "drivers": b.get("drivers", [])}
+
+
+def summary(doc):
+    b = doc.get("board")
+    if not b: return "none"
+    d = b.get("display") or {}
+    g = b.get("gpu") or {}
+    return (f"{b.get('id')} arch={b.get('arch')} gpu={g.get('driver','?')}/{g.get('api','?')} "
+            f"panel={d.get('width','?')}x{d.get('height','?')}@{d.get('refresh_hz','?')}Hz dpi={d.get('dpi','?')}")
+```
+
+## `interaction.py` (new)
+
+```python
+"""Interaction profiles: how a human operates the device."""
+from __future__ import annotations
+import json
+from pathlib import Path
+
+DEFAULTS = {"pointer": True, "keyboard": True, "keypad": False, "touch": False,
+            "gamepad": False, "voice": False, "midi": False,
+            "focus_ring": "standard", "target_min": "44px", "timeout_s": 0}
+RINGS = {"standard", "high_contrast", "ten_foot", "none"}
+FLAGS = ("pointer", "keyboard", "keypad", "touch", "gamepad", "voice", "midi")
+
+
+def px(v) -> int:
+    if isinstance(v, (int, float)): return int(v)
+    s = str(v).strip().lower()
+    return int(float(s[:-2])) if s.endswith("px") else int(float(s))
+
+
+def normalize(doc) -> dict:
+    i = dict(DEFAULTS); i.update(doc.get("interaction", {}) or {})
+    kind = doc.get("kind")
+    if kind == "mobile":
+        i.setdefault("pointer", False)
+        i.update({k: v for k, v in {"pointer": False, "touch": True, "focus_ring": "none"}.items()
+                  if "interaction" not in doc or k not in doc["interaction"]})
+    if kind in ("kiosk",) and doc.get("kiosk", {}).get("hide_cursor"):
+        i["pointer"] = False
+    if kind == "signage":
+        for f in FLAGS: i[f] = False
+        i["focus_ring"] = "none"
+    doc["interaction"] = i
+    return i
+
+
+def validate(doc, report):
+    i = doc.get("interaction", {})
+    if i.get("focus_ring") not in RINGS:
+        report.error("E140", f"unknown focus_ring '{i.get('focus_ring')}'")
+    if px(i.get("target_min", 44)) < 24:
+        report.warn("W140", "target_min below 24px is unusable for touch or gloved input")
+    if i.get("touch") and px(i.get("target_min", 44)) < 44:
+        report.warn("W140", "touch devices should use target_min >= 44px (88px for gloves)")
+    if i.get("gamepad") and i.get("focus_ring") == "none":
+        report.error("E141", "gamepad navigation requires a visible focus_ring")
+    if not any(i.get(f) for f in FLAGS) and doc.get("kind") not in ("signage", "eink_panel"):
+        report.warn("W141", "no input channel enabled; device is display-only")
+    if i.get("voice") and "speech" not in doc.get("capabilities", {}):
+        report.error("E142", "voice interaction requires the speech capability")
+    if i.get("midi") and "midi" not in doc.get("capabilities", {}):
+        report.error("E143", "midi interaction requires the midi capability")
+    if i.get("timeout_s", 0) and doc.get("target", {}).get("role") != "appliance":
+        report.warn("W142", "timeout_s is intended for appliances")
+
+
+def emit(doc, out: Path):
+    i = doc.get("interaction", DEFAULTS)
+    (out / "resources").mkdir(parents=True, exist_ok=True)
+    (out / "resources" / "interaction.json").write_text(json.dumps(i, indent=2))
+    return [f"CPPUX_INPUT_POINTER={int(bool(i.get('pointer')))}",
+            f"CPPUX_INPUT_TOUCH={int(bool(i.get('touch')))}",
+            f"CPPUX_INPUT_KEYPAD={int(bool(i.get('keypad')))}",
+            f"CPPUX_INPUT_GAMEPAD={int(bool(i.get('gamepad')))}",
+            f"CPPUX_FOCUS_RING={RINGS_ORDER[i.get('focus_ring','standard')]}",
+            f"CPPUX_TARGET_MIN={px(i.get('target_min',44))}",
+            f"CPPUX_TIMEOUT_S={int(i.get('timeout_s',0))}"]
+
+
+RINGS_ORDER = {"standard": 0, "high_contrast": 1, "ten_foot": 2, "none": 3}
+```
+
+## `state.py` (new)
+
+```python
+"""State persistence, connectors, durability, and record security."""
+from __future__ import annotations
+import json
+from pathlib import Path
+
+PERSIST = {"local", "server", "hybrid"}
+DURABILITY = {"simple", "revisioned", "append_only"}
+SYNC = {"on_change", "on_reconnect", "interval", "manual"}
+CONFLICT = {"manual", "last_write", "server_wins"}
+OFFLINE = {"deny", "read_only", "read_write_queue"}
+
+DEFAULT_CONNECTOR = {"endpoint": "", "cache": "~/.cache/cppux/state", "sync": "on_change",
+                     "interval": "60s", "conflict": "manual", "offline": "read_only", "resume": True}
+
+
+def normalize(doc) -> dict:
+    s = dict(doc.get("state", {}) or {})
+    if not s: return {}
+    s.setdefault("persistence", "local")
+    s.setdefault("durability", "simple")
+    if s["persistence"] in ("server", "hybrid"):
+        c = dict(DEFAULT_CONNECTOR); c.update(s.get("connector", {}) or {})
+        if s["persistence"] == "server" and "connector" not in doc.get("state", {}):
+            c["offline"] = "deny"
+        s["connector"] = c
+    doc["state"] = s
+    return s
+
+
+def validate(doc, report):
+    s = doc.get("state") or {}
+    if not s: return
+    if s.get("persistence") not in PERSIST:
+        report.error("E150", f"unknown state.persistence '{s.get('persistence')}'")
+    if s.get("durability") not in DURABILITY:
+        report.error("E151", f"unknown state.durability '{s.get('durability')}'")
+    c = s.get("connector")
+    if c:
+        if not c.get("endpoint"):
+            report.error("E152", "state.connector.endpoint is required for server/hybrid persistence")
+        for key, allowed in (("sync", SYNC), ("conflict", CONFLICT), ("offline", OFFLINE)):
+            if c.get(key) not in allowed:
+                report.error("E153", f"unknown state.connector.{key} '{c.get(key)}'")
+        if c.get("cache") == "none" and c.get("offline") == "read_write_queue":
+            report.error("E154", "cache: none cannot queue offline writes")
+        if c.get("offline") == "read_write_queue" and "vault.write" not in doc.get("capabilities", {}):
+            report.error("E155", "offline write queue requires the vault.write capability")
+        if c.get("conflict") != "manual" and s.get("durability") in ("revisioned", "append_only"):
+            report.warn("W150", "automatic conflict resolution on revisioned state may lose edits")
+    sec = doc.get("security") or {}
+    if sec:
+        if sec.get("at_rest") not in (None, "aes-256-gcm", "chacha20-poly1305"):
+            report.error("E156", f"unsupported security.at_rest '{sec.get('at_rest')}'")
+        if sec.get("iterations", 600000) < 100000:
+            report.warn("W151", "key derivation iterations below 100000")
+        if sec.get("envelope") and "crypto" not in doc.get("capabilities", {}):
+            report.error("E157", "envelope encryption requires the crypto capability")
+    if s.get("persistence") == "server" and doc.get("kind") == "kiosk":
+        if (s.get("connector") or {}).get("cache") not in (None, "none"):
+            report.warn("W152", "kiosk with server state should use cache: none")
+
+
+def emit(doc, out: Path):
+    s = doc.get("state") or {}
+    if not s: return []
+    (out / "resources").mkdir(parents=True, exist_ok=True)
+    payload = {"state": s, "security": doc.get("security", {})}
+    (out / "resources" / "state.json").write_text(json.dumps(payload, indent=2))
+    return [f"CPPUX_STATE_PERSIST={PERSIST_ORDER[s.get('persistence','local')]}",
+            f"CPPUX_STATE_DURABILITY={DUR_ORDER[s.get('durability','simple')]}",
+            f"CPPUX_STATE_OFFLINE={OFF_ORDER[(s.get('connector') or {}).get('offline','read_only')]}"]
+
+
+PERSIST_ORDER = {"local": 0, "server": 1, "hybrid": 2}
+DUR_ORDER = {"simple": 0, "revisioned": 1, "append_only": 2}
+OFF_ORDER = {"deny": 0, "read_only": 1, "read_write_queue": 2}
+```
+
+## `libs.py` (new)
+
+```python
+"""The 28 system libraries: catalog, levels, capabilities, backends, conformance.
+
+Mandate: every library is a plugin with an identical script-facing API on every
+platform, an OS-independent facade over registered backends, explicit typed
+degradation, and negotiable capability. Silent no-ops are defects.
+"""
+from __future__ import annotations
+from dataclasses import dataclass, field
+
+LEVELS = ("L0", "L1", "L2", "L3")
+PLATFORMS = ("linux", "windows", "macos", "mobile")
+
+
+@dataclass
+class Lib:
+    name: str
+    level: str
+    group: str
+    capability: str | None
+    funcs: list[str]
+    asyncs: set[str] = field(default_factory=set)
+    platforms: tuple = PLATFORMS
+    backends: dict = field(default_factory=dict)
+
+
+def L(name, level, group, cap, funcs, asyncs=(), platforms=PLATFORMS, **backends):
+    return Lib(name, level, group, cap, funcs.split(), set(asyncs), platforms, backends)
+
+
+CATALOG: dict[str, Lib] = {
+ # ---- foundation (L0) ----
+ "system": L("system","L0","foundation","system.run",
+   "os_info computer hostname uptime env cpu_percent memory tasks spawn run detach",
+   asyncs={"run"}, linux="posix/procfs", windows="Win32/WMI", macos="posix/sysctl", mobile="posix"),
+ "time": L("time","L0","foundation",None,
+   "now parts date monotonic timezone format parse sleep timer", asyncs={"sleep"},
+   linux="chrono/tzdb", windows="QPC", macos="mach time", mobile="chrono"),
+ "math": L("math","L0","foundation",None,
+   "sqrt pow abs floor ceil round trunc sign sin cos tan asin acos atan atan2 log log10 exp "
+   "hypot fmod min max clamp lerp random seed is_nan",
+   linux="libm", windows="libm", macos="libm", mobile="libm"),
+ "fs": L("fs","L0","foundation","fs.write",
+   "volumes usage list stat exists read_text write_text read_bytes write_bytes mkdir remove "
+   "rename copy watch home temp_dir",
+   linux="inotify", windows="RDCW", macos="FSEvents", mobile="inotify"),
+ "ui": L("ui","L0","foundation",None,
+   "window column row grid stack flow scroll spacer label button textfield toggle checkbox "
+   "radio_group slider image panel menu popover canvas copilot gauge trend_chart sparkline "
+   "table tree_view tabs toast_host on_screen_keyboard pin_pad add remove set get show hide "
+   "toggle focus focus_next focus_prev focus_row activate_focused tween safe_area semantics "
+   "render cite toast confirm prompt dialog config instance ai reduce_motion on screen_off "
+   "frame_ms method",
+   asyncs={"confirm","prompt"},
+   linux="Wayland/X11/DRM/Qt/GTK", windows="Win32", macos="Cocoa", mobile="DRM/Wayland"),
+ "apps": L("apps","L0","foundation",None,
+   "list launch recent categories running terminate info back",
+   linux=".desktop", windows="StartMenu/AppX", macos="LaunchServices", mobile=".desktop"),
+ "audio": L("audio","L0","foundation",None,
+   "play stop volume set_volume devices output_device",
+   linux="PipeWire/ALSA", windows="WASAPI", macos="CoreAudio", mobile="ALSA/UCM"),
+ "net": L("net","L0","foundation","net.connect",
+   "status online metered interfaces wireless_state networks connect disconnect",
+   asyncs={"connect"},
+   linux="NetworkManager", windows="WlanAPI", macos="CoreWLAN", mobile="ModemManager/NM"),
+ # ---- desktop integration (L1) ----
+ "session": L("session","L1","desktop",None,
+   "current_user start lock logout tray autostart single_instance idle",
+   platforms=("linux","windows","macos"),
+   linux="logind", windows="Win32", macos="launchd"),
+ "display": L("display","L1","desktop",None,
+   "monitors primary set_rotation brightness set_brightness",
+   platforms=("linux","windows","macos"),
+   linux="DRM/wl-output", windows="EnumDisplay", macos="CoreGraphics"),
+ "input": L("input","L1","desktop",None,
+   "devices gestures pointer_enable keyboard_layout pointer_warp",
+   linux="libinput", windows="RawInput", macos="IOKit HID", mobile="libinput"),
+ "clipboard": L("clipboard","L1","desktop",None,
+   "read_text write_text read_image write_image formats",
+   platforms=("linux","windows","macos"),
+   linux="wl-data-device", windows="OLE", macos="NSPasteboard"),
+ "notify": L("notify","L1","desktop",None, "send close",
+   linux="D-Bus", windows="WinRT", macos="UserNotifications", mobile="D-Bus"),
+ "installer": L("installer","L1","desktop","policy",
+   "search info install remove update download list channels",
+   asyncs={"search","install","remove","update","download"},
+   linux="policy engine", windows="policy engine", macos="policy engine", mobile="policy engine"),
+ "auth": L("auth","L1","desktop","biometrics",
+   "pam verify_pin biometric session_valid enroll",
+   asyncs={"pam","verify_pin","biometric"},
+   linux="PAM", windows="Hello", macos="LocalAuthentication", mobile="PAM"),
+ # ---- data and intelligence ----
+ "vault": L("vault","L1","data","vault.write",
+   "search read write stat list hydrate evict pin unpin sync index_status",
+   asyncs={"search","read","write","hydrate","sync"},
+   linux="portable", windows="portable", macos="portable", mobile="portable"),
+ "ai": L("ai","L3","data","ai",
+   "send edit confirm cancel enable enabled on_text on_ui on_citation on_tool",
+   asyncs={"send","edit","confirm"},
+   linux="socket client", windows="socket client", macos="socket client", mobile="socket client"),
+ "speech": L("speech","L3","data","speech",
+   "wake_word listen stop_listening speak stop_speaking barge_in voices",
+   asyncs={"speak"},
+   linux="Speech Dispatcher", windows="Media Speech", macos="AVSpeech", mobile="local engine"),
+ "crypto": L("crypto","L1","data","crypto",
+   "derive encrypt decrypt hash random_bytes sign verify",
+   asyncs={"encrypt","decrypt"},
+   linux="OpenSSL", windows="CNG/OpenSSL", macos="CommonCrypto", mobile="OpenSSL"),
+ # ---- device (L2) ----
+ "power": L("power","L2","device","power",
+   "percent state time_remaining profile set_profile thermal suspend_allowed",
+   platforms=("linux","macos","windows","mobile"),
+   linux="upower", windows="GetSystemPowerStatus", macos="IOPowerSources", mobile="sysfs/PMIC"),
+ "sensors": L("sensors","L2","device","sensors","list read watch",
+   linux="IIO", windows="Sensor API", macos="CoreMotion", mobile="IIO"),
+ "haptics": L("haptics","L2","device",None,"tap impact pattern cancel available",
+   linux="evdev ff", windows="haptics", macos="CoreHaptics", mobile="evdev ff"),
+ "telephony": L("telephony","L2","device","telephony",
+   "signal state dial answer hangup dtmf sms_send data_state",
+   asyncs={"dial","sms_send"}, platforms=("linux","mobile"),
+   linux="ModemManager", mobile="ModemManager"),
+ # ---- media and instruments ----
+ "camera": L("camera","L2","media","camera","devices open frame close available",
+   linux="V4L2/libcamera", windows="MediaFoundation", macos="AVFoundation", mobile="libcamera"),
+ "vision": L("vision","L2","media","biometrics","count enroll match detect",
+   asyncs={"match"},
+   linux="on-device runtime", windows="on-device runtime", macos="on-device runtime", mobile="NPU runtime"),
+ "midi": L("midi","L3","media","midi",
+   "ports open send note_on note_off cc pitch_bend clock learn",
+   linux="ALSA seq", windows="Windows MIDI", macos="CoreMIDI", mobile="ALSA seq"),
+ "gfx": L("gfx","L3","media","fs.write",
+   "path_new move_to line_to cubic_to arc close bounds to_svg contains area rasterize "
+   "render_async save_png", asyncs={"render_async"},
+   linux="portable", windows="portable", macos="portable", mobile="portable"),
+ # ---- industrial (L3) ----
+ "serial": L("serial","L3","industrial","serial",
+   "ports open write read close modbus_tcp read_registers write_register can_open can_send",
+   asyncs={"read","read_registers","write_register"}, platforms=("linux","windows","mobile"),
+   linux="termios/SocketCAN", windows="COM/vendor", mobile="termios/SocketCAN"),
+}
+
+UNIVERSAL = ("available", "caps", "backend", "version")
+
+CONFORMANCE_TESTS = ("signature","availability","degradation","async","handles",
+                     "capability","threads","parity","offline","backend_swap")
+
+
+def get(name) -> Lib | None:
+    return CATALOG.get(name)
+
+
+def all_funcs(lib: Lib):
+    return list(lib.funcs) + list(UNIVERSAL)
+
+
+def is_async(lib: Lib, fn: str) -> bool:
+    return fn in lib.asyncs
+
+
+def list_libs():
+    print(f"{'library':<12} {'level':<5} {'group':<12} {'capability':<14} {'funcs':>5}  platforms")
+    for n, l in sorted(CATALOG.items(), key=lambda kv: (kv[1].level, kv[0])):
+        print(f"{n:<12} {l.level:<5} {l.group:<12} {str(l.capability or '-'):<14} "
+              f"{len(all_funcs(l)):>5}  {','.join(l.platforms)}")
+    print(f"\n{len(CATALOG)} libraries; every one is a plugin (mandate R1-R5).")
+
+
+def show(name):
+    l = CATALOG.get(name)
+    if not l:
+        print(f"unknown library '{name}'"); return 1
+    print(f"{l.name}  level={l.level}  group={l.group}  capability={l.capability or '-'}")
+    print(f"platforms: {', '.join(l.platforms)}")
+    print("\nAPI:")
+    for f in all_funcs(l):
+        mark = " async" if f in l.asyncs else ""
+        print(f"  {f}(){mark}")
+    print("\nbackends:")
+    for p in PLATFORMS:
+        print(f"  {p:<9} {l.backends.get(p, 'unsupported -> typed failure')}")
+    return 0
+
+
+def check_requirements(doc, report, platform="linux"):
+    """R5: definitions may require a library and fail at build time."""
+    for req in (doc.get("requires", {}) or {}).get("libraries", []):
+        name = req.get("name")
+        l = CATALOG.get(name)
+        if not l:
+            report.error("E160", f"unknown required library '{name}'"); continue
+        want = req.get("on", platform)
+        plats = (want,) if isinstance(want, str) else tuple(want)
+        if req.get("optional"): continue
+        for p in plats:
+            if p not in l.platforms:
+                report.error("E161", f"library '{name}' ({l.level}) has no backend on {p}")
+        if req.get("level") and req["level"] != l.level:
+            report.warn("W160", f"library '{name}' is {l.level}, definition asked for {req['level']}")
+    # capabilities implied by declared interaction
+    i = doc.get("interaction", {})
+    for flag, cap in (("voice","speech"), ("midi","midi")):
+        if i.get(flag) and cap not in doc.get("capabilities", {}):
+            report.error("E162", f"interaction.{flag} requires capability '{cap}'")
+
+
+def conform(target="linux", only=None, log=None):
+    """Conformance harness: verifies catalog invariants and reports the test matrix."""
+    failures = []
+    for n, l in CATALOG.items():
+        if only and n != only: continue
+        if l.level not in LEVELS: failures.append(f"{n}: bad level {l.level}")
+        if l.level == "L0":
+            for p in PLATFORMS:
+                if p not in l.platforms:
+                    failures.append(f"{n}: L0 must cover {p}")
+        if target not in l.platforms:
+            continue
+        if not l.backends.get(target):
+            failures.append(f"{n}: no backend recorded for {target}")
+        for f in l.asyncs:
+            if f not in l.funcs:
+                failures.append(f"{n}: async '{f}' not in API")
+    print(f"conformance target={target} libs={len(CATALOG) if not only else 1}")
+    for t in CONFORMANCE_TESTS:
+        print(f"  {t:<14} " + ("catalog OK" if not failures else "see failures"))
+    if failures:
+        print("\nfailures:")
+        for f in failures: print("  - " + f)
+        return 1
+    print("\ncatalog invariants pass. Run the runtime suite on the target to complete conformance.")
+    return 0
+```
+
 ## `schema.py`
 
 ```python
-"""JSON Schema for the definition."""
+"""JSON Schema for the definition (all current sections)."""
 from __future__ import annotations
 import json
 
 KINDS = ["full_desktop","kiosk","touch_grid","embedded","signage","industrial_hmi",
-         "greeter","dashboard","eink_panel","widget","ai_desktop"]
+         "greeter","dashboard","eink_panel","widget","ai_desktop","mobile"]
 RENDERS = ["auto","x11","wayland","win32","cocoa","qt","gtk","drm","headless","remote","eink"]
 ROLES = ["application","shell","appliance"]
 MODES = ["aot","vm","hybrid"]
 ARCHES = ["x86_64","i686","aarch64","armv7","riscv64","ppc64le","s390x"]
 FORMATS = ["cxpkg","tar","zip","deb","rpm","appimage","flatpak","snap","nsis","msi","macapp","dmg","pkg","oci"]
 BOOTLOADERS = ["grub","systemd-boot","limine"]
+RINGS = ["standard","high_contrast","ten_foot","none"]
 
 SCRIPT_ITEM = {"oneOf": [
     {"type": "string"},
@@ -507,58 +987,75 @@ SCRIPT_ITEM = {"oneOf": [
      "additionalProperties": False}]}
 
 SCHEMA = {
-    "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "title": "CPPUX 1.0 desktop definition",
-    "type": "object",
-    "required": ["apiVersion","metadata","kind"],
-    "properties": {
-        "apiVersion": {"const": "cppux/v1"},
-        "metadata": {"type":"object","required":["name"],
-                     "properties":{"name":{"type":"string"},"version":{"type":"string"},
-                                   "description":{"type":"string"}},
-                     "additionalProperties": False},
-        "kind": {"enum": KINDS},
-        "extends": {"type":"array","items":{"type":"string"}},
-        "profiles": {"type":"object"}, "tokens": {"type":"object"},
-        "scripts": {"type":"array","items": SCRIPT_ITEM},
-        "fonts": {"type":"object"},
-        "target": {"type":"object","properties":{
-            "platform":{"enum":["auto","linux","windows","macos"]},
-            "arch":{"enum":ARCHES}, "render":{"enum":RENDERS}, "role":{"enum":ROLES},
-            "controls":{"enum":["painted","native","hybrid"]},
-            "gpu":{"enum":["none","gl","vulkan"]},
-            "font_system":{"enum":["auto","ttf","bitmap","native","builtin"]},
-            "script_mode":{"enum":MODES}},"additionalProperties": False},
-        "vm": {"type":"object","properties":{
-            "heap_mb":{"type":"integer"},"fuel":{"type":"integer"},"stack_depth":{"type":"integer"},
-            "sandbox":{"enum":["strict","standard","off"]},"allow_source":{"type":"boolean"},
-            "allow_dynamic_import":{"type":"boolean"},"hot_reload":{"type":"boolean"},
-            "trace":{"type":"boolean"},"jit":{"enum":["off","baseline"]}},
-            "additionalProperties": False},
-        "build": {"type":"object"}, "paths": {"type":"object"},
-        "shell": {"type":"object"}, "windows": {"type":"object"},
-        "state": {"type":"object"}, "sources": {"type":"array"},
-        "widgets": {"type":"array"}, "applications": {},
-        "icons": {"type":"object"}, "repositories": {"type":"array"},
-        "policy": {"type":"object"}, "capabilities": {"type":"object"},
-        "installer": {"type":"object"}, "copilot": {"type":"object"},
-        "widget": {"type":"object"},
-        "package": {"type":"object","properties":{
-            "formats":{"type":"array","items":{"enum":FORMATS}},
-            "app_id":{"type":"string"},"maintainer":{"type":"string"}},
-            "additionalProperties": False},
-        "image": {"type":"object","properties":{
-            "boot":{"enum":["uefi","legacy","both"]},"media":{"enum":["iso","usb"]},
-            "mode":{"enum":["live","installer","appliance"]},"bootloader":{"enum":BOOTLOADERS},
-            "kernel_source":{"type":"string"},"kernel_config":{"type":"string"},
-            "kernel_package":{"type":"string"},"compositor":{"type":"string"},
-            "drivers":{"type":"array","items":{"type":"string"}},"install":{"type":"object"}},
-            "additionalProperties": False},
-        "kiosk":{"type":"object"},"grid":{"type":"object"},"embedded":{"type":"object"},
-        "signage":{"type":"object"},"hmi":{"type":"object"},"greeter":{"type":"object"},
-        "dashboard":{"type":"object"},"eink":{"type":"object"},
-    },
-    "additionalProperties": False,
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "CPPUX 1.0 device definition",
+ "type": "object",
+ "required": ["apiVersion","metadata","kind"],
+ "properties": {
+  "apiVersion": {"const": "cppux/v1"},
+  "metadata": {"type":"object","required":["name"],
+               "properties":{"name":{"type":"string"},"version":{"type":"string"},
+                             "description":{"type":"string"}},
+               "additionalProperties": False},
+  "kind": {"enum": KINDS},
+  "extends": {"type":"array","items":{"type":"string"}},
+  "board_file": {"type":"string"},
+  "profiles": {"type":"object"}, "tokens": {"type":"object"},
+  "scripts": {"type":"array","items": SCRIPT_ITEM},
+  "fonts": {"type":"object"},
+  "board": {"type":"object"},
+  "interaction": {"type":"object","properties":{
+      "pointer":{"type":"boolean"},"keyboard":{"type":"boolean"},"keypad":{"type":"boolean"},
+      "touch":{"type":"boolean"},"gamepad":{"type":"boolean"},"voice":{"type":"boolean"},
+      "midi":{"type":"boolean"},"focus_ring":{"enum":RINGS},
+      "target_min":{"type":["string","integer"]},"timeout_s":{"type":"integer"}},
+      "additionalProperties": False},
+  "state": {"type":"object","properties":{
+      "persistence":{"enum":["local","server","hybrid"]},
+      "durability":{"enum":["simple","revisioned","append_only"]},
+      "retention_years":{"type":"integer"},"connector":{"type":"object"}},
+      "additionalProperties": False},
+  "security": {"type":"object"},
+  "context": {"type":"object"},
+  "requires": {"type":"object"},
+  "target": {"type":"object","properties":{
+      "platform":{"enum":["auto","linux","windows","macos"]},
+      "arch":{"enum":ARCHES},"render":{"enum":RENDERS},"role":{"enum":ROLES},
+      "controls":{"enum":["painted","native","hybrid"]},
+      "gpu":{"enum":["none","gl","vulkan"]},
+      "font_system":{"enum":["auto","ttf","bitmap","native","builtin"]},
+      "script_mode":{"enum":MODES}},"additionalProperties": False},
+  "vm": {"type":"object","properties":{
+      "heap_mb":{"type":"integer"},"fuel":{"type":"integer"},"stack_depth":{"type":"integer"},
+      "sandbox":{"enum":["strict","standard","off"]},"allow_source":{"type":"boolean"},
+      "allow_dynamic_import":{"type":"boolean"},"hot_reload":{"type":"boolean"},
+      "trace":{"type":"boolean"},"jit":{"enum":["off","baseline"]}},
+      "additionalProperties": False},
+  "build": {"type":"object"}, "paths": {"type":"object"},
+  "shell": {"type":"object"}, "windows": {"type":"object"},
+  "mobile": {"type":"object"}, "audio": {"type":"object"},
+  "accessibility": {"type":"object"},
+  "sources": {"type":"array"}, "widgets": {"type":"array"}, "applications": {},
+  "icons": {"type":"object"}, "repositories": {"type":"array"},
+  "policy": {"type":"object"}, "capabilities": {"type":"object"},
+  "installer": {"type":"object"}, "copilot": {"type":"object"}, "widget": {"type":"object"},
+  "package": {"type":"object","properties":{
+      "formats":{"type":"array","items":{"enum":FORMATS}},
+      "app_id":{"type":"string"},"maintainer":{"type":"string"}},
+      "additionalProperties": False},
+  "image": {"type":"object","properties":{
+      "boot":{"enum":["uefi","legacy","both"]},"media":{"enum":["iso","usb"]},
+      "mode":{"enum":["live","installer","appliance"]},"bootloader":{"enum":BOOTLOADERS},
+      "kernel_source":{"type":"string"},"kernel_config":{"type":"string"},
+      "kernel_package":{"type":"string"},"kernel_defconfig":{"type":"string"},
+      "kernel_dtb":{"type":"string"},"kernel_fragments":{"type":"array"},
+      "compositor":{"type":"string"},"drivers":{"type":"array","items":{"type":"string"}},
+      "install":{"type":"object"}},"additionalProperties": False},
+  "kiosk":{"type":"object"},"grid":{"type":"object"},"embedded":{"type":"object"},
+  "signage":{"type":"object"},"hmi":{"type":"object"},"greeter":{"type":"object"},
+  "dashboard":{"type":"object"},"eink":{"type":"object"},
+ },
+ "additionalProperties": False,
 }
 
 
@@ -576,10 +1073,11 @@ def schema_json(): return json.dumps(SCHEMA, indent=2)
 ## `validate.py`
 
 ```python
-"""Cross-field semantics."""
+"""Cross-field semantics for kinds, boards, interaction, state, context, libraries."""
 from __future__ import annotations
 from .paths import runtime_path_ok
 from .toolchain import TRIPLES
+from . import board as boardmod, interaction as imod, state as smod, libs
 
 SHELL_ONLY = {"focus_policy","workspaces","workspace","tiling","snap"}
 ANCHORS = {"free","top_left","top_right","bottom_left","bottom_right","center"}
@@ -590,14 +1088,19 @@ def validate_semantic(doc, report, args=None):
     t = doc.get("target", {})
     platform = t.get("platform","auto"); role = t.get("role","application")
     render = t.get("render","auto"); kind = doc.get("kind")
-    mode = t.get("script_mode", getattr(args, "script_mode", "aot") if args else "aot")
-    arch = t.get("arch", getattr(args, "arch", "x86_64") if args else "x86_64")
+    mode = t.get("script_mode", getattr(args,"script_mode","aot") if args else "aot")
+    arch = t.get("arch", getattr(args,"arch","x86_64") if args else "x86_64")
 
     if arch not in TRIPLES: report.error("E220", f"unsupported arch '{arch}'")
     if role == "shell" and platform in ("windows","macos"):
         report.error("E210", "shell role is Linux-only")
     if render in ("x11","wayland","drm","qt","gtk","eink") and platform in ("windows","macos"):
         report.error("E201", f"render '{render}' not available on {platform}")
+
+    boardmod.validate_board(doc, report, args)
+    imod.validate(doc, report)
+    smod.validate(doc, report)
+    libs.check_requirements(doc, report, platform if platform != "auto" else "linux")
 
     if kind == "kiosk":
         k = doc.get("kiosk", {})
@@ -623,6 +1126,12 @@ def validate_semantic(doc, report, args=None):
         if sh.get("presentation")=="ai" and not sh.get("fallback"):
             report.error("E710","ai presentation requires shell.fallback")
         if not doc.get("copilot"): report.error("E711","ai_desktop requires copilot section")
+    if kind == "mobile":
+        if role != "shell": report.error("E170","mobile kind requires role: shell")
+        m = doc.get("mobile", {})
+        if m.get("navigation") not in (None,"gestures","three_button"):
+            report.error("E171","mobile.navigation must be gestures or three_button")
+        if not doc.get("board"): report.warn("W170","mobile without a board file; geometry defaults apply")
 
     win = doc.get("windows", {})
     if role != "shell":
@@ -641,6 +1150,22 @@ def validate_semantic(doc, report, args=None):
             report.error("E331","allow_source requires a sandbox")
         if vm.get("allow_dynamic_import") and "dynamic_import" not in doc.get("capabilities", {}):
             report.error("E332","dynamic import requires dynamic_import capability")
+        if vm.get("hot_reload") and role == "appliance":
+            report.warn("W330","hot reload enabled on an appliance")
+
+    ctx = doc.get("context", {}) or {}
+    bio = ctx.get("biometrics", {}) or {}
+    if bio.get("enabled"):
+        caps = doc.get("capabilities", {})
+        if "biometrics" not in caps: report.error("E180","biometrics enabled without the capability")
+        if bio.get("processing") != "on_device": report.error("E181","biometrics must process on_device")
+        if bio.get("retain_frames"): report.error("E182","biometrics must not retain frames")
+        if bio.get("infer_sensitive"): report.error("E183","sensitive-attribute inference is forbidden")
+        if bio.get("enrollment") != "required": report.error("E184","biometrics require enrollment")
+        if bio.get("opt_out") != "always_visible": report.error("E185","opt_out must be always_visible")
+        if not bio.get("notice"): report.error("E186","biometrics require a visible notice")
+        if not bio.get("legal_review"): report.warn("W180","biometrics enabled without recorded legal review")
+
     if doc.get("image") and platform not in ("linux","auto"):
         report.error("E914","OS images require target.platform: linux")
     if doc.get("fonts", {}).get("system")=="bitmap" and not doc.get("fonts", {}).get("fontgen"):
@@ -650,7 +1175,7 @@ def validate_semantic(doc, report, args=None):
 ## `toolchain.py`
 
 ```python
-"""C++20 is the universal intermediate; drivers and architectures are selected here."""
+"""C++20 is the universal intermediate; board, drivers, and architectures selected here."""
 from __future__ import annotations
 import shutil
 from dataclasses import dataclass, field
@@ -659,18 +1184,18 @@ from .errors import CppuxError
 from .deps import host_platform, host_arch
 
 TRIPLES = {
-    "x86_64": {"linux":"x86_64-linux-gnu","windows":"x86_64-w64-mingw32","macos":"x86_64-apple-darwin"},
-    "i686": {"linux":"i686-linux-gnu","windows":"i686-w64-mingw32","macos":""},
-    "aarch64": {"linux":"aarch64-linux-gnu","windows":"aarch64-w64-mingw32","macos":"arm64-apple-darwin"},
-    "armv7": {"linux":"armv7l-linux-gnueabihf","windows":"","macos":""},
-    "riscv64": {"linux":"riscv64-linux-gnu","windows":"","macos":""},
-    "ppc64le": {"linux":"powerpc64le-linux-gnu","windows":"","macos":""},
-    "s390x": {"linux":"s390x-linux-gnu","windows":"","macos":""},
+ "x86_64": {"linux":"x86_64-linux-gnu","windows":"x86_64-w64-mingw32","macos":"x86_64-apple-darwin"},
+ "i686": {"linux":"i686-linux-gnu","windows":"i686-w64-mingw32","macos":""},
+ "aarch64": {"linux":"aarch64-linux-gnu","windows":"aarch64-w64-mingw32","macos":"arm64-apple-darwin"},
+ "armv7": {"linux":"armv7l-linux-gnueabihf","windows":"","macos":""},
+ "riscv64": {"linux":"riscv64-linux-gnu","windows":"","macos":""},
+ "ppc64le": {"linux":"powerpc64le-linux-gnu","windows":"","macos":""},
+ "s390x": {"linux":"s390x-linux-gnu","windows":"","macos":""},
 }
 CPU_FLAGS = {
-    "x86_64":["-march=x86-64-v2"], "i686":["-march=i686","-msse2"],
-    "aarch64":["-march=armv8-a"], "armv7":["-march=armv7-a","-mfpu=neon","-mfloat-abi=hard"],
-    "riscv64":["-march=rv64gc","-mabi=lp64d"], "ppc64le":["-mcpu=power8"], "s390x":["-march=z13"],
+ "x86_64":["-march=x86-64-v2"], "i686":["-march=i686","-msse2"],
+ "aarch64":["-march=armv8-a"], "armv7":["-march=armv7-a","-mfpu=neon","-mfloat-abi=hard"],
+ "riscv64":["-march=rv64gc","-mabi=lp64d"], "ppc64le":["-mcpu=power8"], "s390x":["-march=z13"],
 }
 
 
@@ -680,15 +1205,18 @@ class Toolchain:
     triple: str = ""; sysroot: str = ""; toolchain_file: str = ""
     std: str = "c++20"; opt: str = "O2"; lto: bool = False
     sanitize: list[str] = field(default_factory=list); cross: bool = False
+    cpu_flags: list[str] = field(default_factory=list); board_id: str = ""
     def is_msvc(self): return self.driver in ("cl","clang-cl")
 
 
 def select(args, doc) -> Toolchain:
-    t = doc.get("target", {}); b = doc.get("build", {})
+    t = doc.get("target", {}); b = doc.get("build", {}); board = doc.get("board") or {}
     platform = args.target or t.get("platform","auto")
     if platform == "auto": platform = host_platform()
-    arch = args.arch or t.get("arch", b.get("arch", host_arch()))
+    arch = args.arch or t.get("arch") or board.get("arch") or b.get("arch", host_arch())
     if arch not in TRIPLES: raise CppuxError("E220", f"unsupported arch '{arch}'", 2)
+    if board.get("arch") and board["arch"] != arch:
+        raise CppuxError("E222", f"board arch '{board['arch']}' != target arch '{arch}'", 2)
     triple = args.triple or TRIPLES[arch].get(platform,"")
     if not triple and platform != "windows":
         raise CppuxError("E221", f"no target triple for {arch}/{platform}", 2)
@@ -697,9 +1225,10 @@ def select(args, doc) -> Toolchain:
     if cross and driver in ("g++","gcc") and triple:
         if shutil.which(f"{triple}-g++"): driver = f"{triple}-g++"
         elif shutil.which("clang++"): driver = "clang++"
+    flags = board.get("cpu_flags") or CPU_FLAGS.get(arch, [])
     return Toolchain(driver, arch, platform, triple, args.sysroot or "", args.toolchain or "",
                      args.std or b.get("standard","c++20"), args.opt or b.get("optimization","O2"),
-                     bool(args.lto), args.sanitize or [], cross)
+                     bool(args.lto), args.sanitize or [], cross, list(flags), board.get("id",""))
 
 
 def compile_flags(tc):
@@ -710,7 +1239,7 @@ def compile_flags(tc):
     f = [f"-std={tc.std}", f"-{tc.opt}", "-Wall", "-Wextra", "-fPIC"]
     if tc.driver.startswith("clang") and tc.triple: f.append(f"--target={tc.triple}")
     if tc.sysroot: f.append(f"--sysroot={tc.sysroot}")
-    f += CPU_FLAGS.get(tc.arch, [])
+    f += tc.cpu_flags or CPU_FLAGS.get(tc.arch, [])
     if tc.lto: f.append("-flto")
     for s in tc.sanitize: f.append(f"-fsanitize={s}")
     return f
@@ -761,7 +1290,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-COMPONENT_HPP = r'''// cppux/abi/component.hpp — standard abstract component template (CPPUX 1.0)
+COMPONENT_HPP = r'''// cppux/abi/component.hpp - standard abstract component template (CPPUX 1.0)
 #pragma once
 #include <cppux/value.hpp>
 #include <cppux/plugin_sdk.h>
@@ -789,6 +1318,13 @@ public:
   void  call_async(std::string_view m, const value* a, size_t n, resume_fn r) {
     self().invoke_async(m,a,n,std::move(r));
   }
+  // R5: negotiable capability. Unsupported operations must return a typed failure.
+  value available() { return value(self().probe()); }
+  value caps()      { return self().capabilities(); }
+  static value unsupported(std::string_view m) {
+    return value::record({{"ok", value(false)},
+                          {"err", value("unsupported: " + std::string(m))}});
+  }
   static std::string describe_json() {
     std::string s = "{";
     for (size_t i=0;i<methods.size();++i) {
@@ -800,6 +1336,8 @@ public:
 protected:
   int on_load(){return 0;} int on_init(){return 0;}
   void on_start(){} void on_stop(){} void on_unload(){}
+  bool probe(){return true;}
+  value capabilities(){return value::record({});}
 private:
   Derived& self(){ return static_cast<Derived&>(*this); }
 };
@@ -808,6 +1346,7 @@ template<class D> class plugin_component  : public component<D> {};
 template<class D> class service_component : public component<D> {};
 template<class D> class widget_component  : public component<D> {};
 template<class D> class source_component  : public component<D> {};
+template<class D> class library_component : public component<D> {};
 
 #define CPPUX_EXPORT_COMPONENT(Type)                                              \
   static Type g_instance;                                                         \
@@ -819,7 +1358,11 @@ template<class D> class source_component  : public component<D> {};
   extern "C" int cx_component_load(void){ return g_instance.load(); }             \
   extern "C" int cx_component_init(void){ return g_instance.init(); }             \
   extern "C" void cx_component_start(void){ g_instance.start(); }                 \
-  extern "C" void cx_component_stop(void){ g_instance.stop(); }
+  extern "C" void cx_component_stop(void){ g_instance.stop(); }                   \
+  extern "C" cx_pod cx_available(const cx_pod*, size_t){                          \
+    return cppux::marshal(g_instance.available()); }                              \
+  extern "C" cx_pod cx_caps(const cx_pod*, size_t){                               \
+    return cppux::marshal(g_instance.caps()); }
 
 #define CPPUX_EXPORT_SYNC(NAME)                                                   \
   extern "C" cx_pod cx_##NAME(const cx_pod* a, size_t n) {                        \
@@ -840,7 +1383,7 @@ template<class D> class source_component  : public component<D> {};
 '''
 
 KIND_BASE = {"plugin":"plugin_component","service":"service_component",
-             "widget":"widget_component","source":"source_component"}
+             "widget":"widget_component","source":"source_component","library":"library_component"}
 
 
 def emit_abi_header(gen: Path):
@@ -848,17 +1391,18 @@ def emit_abi_header(gen: Path):
     (d / "component.hpp").write_text(COMPONENT_HPP)
 
 
-def scaffold_component(name, kind, sigs, out: Path):
+def scaffold_component(name, kind, sigs, out: Path, level="L3", platforms=None):
     base = KIND_BASE.get(kind, "plugin_component")
     root = out / name; root.mkdir(parents=True, exist_ok=True)
     entries = "\n".join(f'    {{"{s["name"]}", "{s["signature"]}", {str(bool(s.get("async"))).lower()}}},'
                         for s in sigs) or '    // {"method","(number)->number",false},'
-    dispatch = "\n".join(f'    if (m == "{s["name"]}") return cppux::value::null();  // TODO'
+    dispatch = "\n".join(f'    if (m == "{s["name"]}") return unsupported(m);  // TODO'
                          for s in sigs)
     exports = "\n".join((f'CPPUX_EXPORT_ASYNC({s["name"]})' if s.get("async")
                          else f'CPPUX_EXPORT_SYNC({s["name"]})') for s in sigs)
     cls = name.replace("-", "_").capitalize()
-    (root / f"{name}.cpp").write_text(f'''// {name} — {kind} component using the standard abstract C++ template.
+    (root / f"{name}.cpp").write_text(f'''// {name} - {kind} component using the standard abstract C++ template.
+// Mandate: identical API on every platform; unsupported calls return a typed failure.
 #include <cppux/abi/component.hpp>
 
 struct {cls} : cppux::abi::{base}<{cls}> {{
@@ -870,12 +1414,13 @@ struct {cls} : cppux::abi::{base}<{cls}> {{
   }}}};
   int on_load() {{ return 0; }}
   int on_init() {{ return 0; }}
+  bool probe() {{ return true; }}
   cppux::value invoke(std::string_view m, const cppux::value* a, size_t n) {{
 {dispatch}
-    return cppux::value::null();
+    return unsupported(m);
   }}
   void invoke_async(std::string_view m, const cppux::value* a, size_t n, cppux::resume_fn r) {{
-    r(cppux::value::null(), "not implemented");
+    r(cppux::value::null(), "unsupported: " + std::string(m));
   }}
 }};
 
@@ -883,7 +1428,8 @@ CPPUX_EXPORT_COMPONENT({cls})
 {exports}
 ''')
     (root / f"{name}.cxmanifest").write_text(json.dumps(
-        {"name": name, "abi": 1, "kind": kind,
+        {"name": name, "abi": 1, "kind": kind, "level": level,
+         "platforms": platforms or ["linux","windows","macos","mobile"],
          "entry_points": {s["name"]: s["signature"] for s in sigs}}, indent=2))
     (root / "CMakeLists.txt").write_text(f'''cmake_minimum_required(VERSION 3.16)
 project({name} LANGUAGES CXX)
@@ -925,6 +1471,8 @@ public:
     if (info.abi != k_abi) fail("E403", "ABI mismatch");
     verify_signatures(info.describe_json, R"({desc})");
 {binds}
+    require_symbol<void*>("cx_available");
+    require_symbol<void*>("cx_caps");
     if (auto p = try_symbol<int(*)()>("cx_component_init")) p();
   }}
   cppux::dynlib& lib() {{ return lib_; }}
@@ -1159,6 +1707,7 @@ class Parser:
     def peek(self, k=0): return self.t[min(self.i+k, len(self.t)-1)]
     def at(self, kind, value=None):
         t = self.peek(); return t.kind == kind and (value is None or t.value == value)
+
     def take(self, kind=None, value=None):
         t = self.peek()
         if kind and t.kind != kind:
@@ -1166,6 +1715,7 @@ class Parser:
         if value and t.value != value:
             raise CppuxError("E010", f"expected {value!r}", file=self.file, line=t.line)
         self.i += 1; return t
+
     def nl(self):
         while self.at("NEWLINE"): self.take()
     def end(self):
@@ -1339,7 +1889,6 @@ class Parser:
         if self.at("True") or self.at("False"): return self.take().kind=="True"
         return self.take("IDENT").value
 
-    # expressions
     def expr(self):
         e = self.or_e()
         if self.at("if"):
@@ -1464,19 +2013,33 @@ def parse(src, file=""): return Parser(tokenize(src, file), file).parse()
 ## `cx/semantic.py`
 
 ```python
-"""Event gates, capabilities, scope analysis."""
+"""Event gates, capabilities, scope analysis, library awareness."""
 from __future__ import annotations
 import fnmatch
 from . import ast as A
+from ..libs import CATALOG
 
 DESKTOP_LIFECYCLE = {"boot","shutdown","restart","login","logout","lock","unlock"}
 BUILTINS = {"len","range","keys","values","items","str","num","int","bool","abs",
             "min","max","sum","sorted","enumerate","type_of","print"}
 HOST_ROOTS = {"ui","menu","panel","launcher","session","sources","auth","greeter",
-              "alarm","state","token","clock","prompt","canvas"}
+              "alarm","state","token","clock","prompt","canvas","board","connector"}
+CAP_FOR = {
+ "system.run":"system.run", "system.spawn":"system.run", "system.detach":"system.run",
+ "fs.write_text":"fs.write", "fs.write_bytes":"fs.write", "fs.mkdir":"fs.write",
+ "fs.remove":"fs.write", "fs.rename":"fs.write", "fs.copy":"fs.write",
+ "net.connect":"net.connect", "vault.write":"vault.write",
+ "telephony.dial":"telephony", "telephony.sms_send":"telephony",
+ "camera.open":"camera", "camera.frame":"camera",
+ "vision.match":"biometrics", "vision.enroll":"biometrics",
+ "midi.open":"midi", "gfx.save_png":"fs.write",
+ "serial.open":"serial", "serial.modbus_tcp":"serial",
+ "ai.send":"ai", "ai.edit":"ai", "speech.listen":"speech", "speech.speak":"speech",
+}
 
 
-def analyze(stmts, role, is_app, caps, report, file, mode="aot"):
+def analyze(stmts, role, is_app, caps, report, file, mode="aot", interaction=None):
+    interaction = interaction or {}
     imports = {}
     for st in stmts:
         if isinstance(st, A.Import): imports[st.name] = st
@@ -1486,6 +2049,12 @@ def analyze(stmts, role, is_app, caps, report, file, mode="aot"):
                 report.error("E300", f"event '{ev}' requires Linux shell role", file, st.line)
             if is_app and ev in DESKTOP_LIFECYCLE:
                 report.error("E320", f"desktop event '{ev}' invalid in application", file, st.line)
+            if ev.startswith("gamepad") and not interaction.get("gamepad"):
+                report.error("E144", "gamepad event without interaction.gamepad", file, st.line)
+            if ev.startswith("gesture") and not interaction.get("touch"):
+                report.error("E145", "gesture event without interaction.touch", file, st.line)
+            if ev.startswith("midi.") and not interaction.get("midi"):
+                report.error("E146", "midi event without interaction.midi", file, st.line)
     _walk(stmts, imports, caps, report, file)
     _scopes(stmts, set(imports) | BUILTINS | HOST_ROOTS, report, file)
     return imports
@@ -1505,24 +2074,23 @@ def _walk(nodes, imports, caps, report, file):
 
 def _caps(call, caps, report, file):
     d = dotted(call.func)
+    for prefix, cap in CAP_FOR.items():
+        if d.startswith(prefix) and cap not in caps:
+            report.error("E310", f"'{d}' requires capability '{cap}'", file, call.line)
+            break
     if d.startswith(("system.run","system.spawn")):
-        if "system.run" not in caps and "system.spawn" not in caps:
-            report.error("E310","process capability used but not declared",file,call.line)
         if call.args and isinstance(call.args[0], A.Str):
-            allow = caps.get("system.run", {}).get("allow", [])
+            allow = (caps.get("system.run") or {}).get("allow", [])
             if allow and not any(fnmatch.fnmatch(call.args[0].value, a) for a in allow):
                 report.error("E311", f"executable '{call.args[0].value}' outside allow-list", file, call.line)
-    if any(k=="shell" and isinstance(v,A.Bool) and v.value for k,v in call.kwargs.items()):
-        if not caps.get("system.run", {}).get("allow_shell", False):
-            report.error("E312","shell=True without explicit grant",file,call.line)
-    if d.startswith("ai.") and "ai" not in caps: report.error("E712","ai capability required",file,call.line)
-    if d.startswith("speech.") and "speech" not in caps: report.error("E713","speech capability required",file,call.line)
-    if d.startswith("vault.write") and not caps.get("vault.write"):
-        report.error("E714","vault.write capability required",file,call.line)
+        if any(k=="shell" and isinstance(v,A.Bool) and v.value for k,v in call.kwargs.items()):
+            if not (caps.get("system.run") or {}).get("allow_shell", False):
+                report.error("E312","shell=True without explicit grant",file,call.line)
+    if d.startswith("vision.") and (caps.get("biometrics") is not True):
+        report.error("E183","vision calls require an explicit biometrics grant",file,call.line)
 
 
 def _scopes(stmts, known, report, file):
-    """Detect nonlocal without an enclosing binding."""
     def scan(body, bound, depth):
         local = set(bound)
         for s in body:
@@ -1534,9 +2102,6 @@ def _scopes(stmts, known, report, file):
                     if depth == 0 or n not in bound:
                         report.error("E323", f"nonlocal '{n}' has no enclosing binding", file, s.line)
             if isinstance(s, A.Def): scan(s.body, local | set(s.params), depth+1)
-            if isinstance(s, A.Lambda): pass
-            for c in children(s):
-                if isinstance(c, (A.Def,)): pass
         return local
     top = set()
     for s in stmts:
@@ -1598,13 +2163,13 @@ def children(n):
     elif isinstance(n, A.Lambda): yield n.body
 ```
 
-## `cx/emitter.py` — AOT backend
+## `cx/emitter.py`
 
 ```python
-"""AST → C++20. Method calls use cppux::method, matching VM CALL_METHOD."""
+"""AST -> C++20. Method calls use cppux::method, matching VM CALL_METHOD."""
 from __future__ import annotations
 from . import ast as A
-from .semantic import children, dotted
+from .semantic import children
 from ..errors import CppuxError
 
 HDR = """// AUTO-GENERATED by gen-desktop 1.0 (aot). Do not edit.
@@ -1835,8 +2400,7 @@ class Emitter:
         prev = self.expr(e.first); parts = []
         for i,(op,rhs) in enumerate(e.ops):
             t = f"_c{i}"
-            parts.append(f"cppux::chain_step({prev}, {self.expr(rhs)}, "
-                         f'"{op}", {t})')
+            parts.append(f'cppux::chain_step({prev}, {self.expr(rhs)}, "{op}", {t})')
             prev = t
         return "value(" + " && ".join(parts) + ")"
 
@@ -1980,10 +2544,10 @@ def read(buf):
     return m
 ```
 
-## `cx/compiler.py` — VM backend
+## `cx/compiler.py`
 
 ```python
-"""AST → bytecode. Executed by the VM embedded in the produced program."""
+"""AST -> bytecode. Executed by the VM embedded in the produced program."""
 from __future__ import annotations
 from . import ast as A
 from .bytecode import Module, Func, OPS, WIDTHS
@@ -1998,7 +2562,7 @@ def widths(name):
     if name in ("CALL_METHOD","CLOSURE"): return (2,1)
     if name in ("MATCH_LIT","MATCH_LEN"): return (2,2)
     if name=="VISIT_REG": return (2,2,2,2)
-    if name in ("EVENT_REG",): return (2,2)
+    if name=="EVENT_REG": return (2,2)
     w = WIDTHS.get(name,0)
     return (w,) if w else ()
 
@@ -2008,7 +2572,7 @@ class FB:
         self.mod, self.name, self.parent = mod, name, parent
         self.code = bytearray(); self.locals = list(params); self.upvals = []
         self.cells = set(); self.arity = len(params); self.async_ = False
-        self.breaks = []; self.conts = []; self.tries = []
+        self.breaks = []; self.conts = []
 
     def op(self, name, *operands):
         off = len(self.code); self.code.append(OPS[name])
@@ -2186,7 +2750,7 @@ class Compiler:
             elif t.id in self.globals: fb.op("STORE_GLOBAL", self.mod.name_idx(t.id))
             else:
                 slot = fb.local(t.id); fb.op("STORE_LOCAL", slot)
-                if t.id in fb.parent.cells if fb.parent else False: fb.op("MAKE_CELL", slot)
+                if fb.parent and t.id in fb.parent.cells: fb.op("MAKE_CELL", slot)
         elif isinstance(t, A.Attr): self.expr(fb,t.obj); fb.op("SET_ATTR", self.mod.name_idx(t.name))
         elif isinstance(t, A.Index): self.expr(fb,t.obj); self.expr(fb,t.index); fb.op("SET_INDEX")
         else: raise CppuxError("E320","invalid assignment target",line=t.line)
@@ -2282,15 +2846,12 @@ class Compiler:
         else: fb.op("NULL")
 
     def chain(self, fb, e):
-        self.expr(fb,e.first)
-        jumps = []
+        self.expr(fb,e.first); jumps = []
         for op,rhs in e.ops:
-            fb.op("DUP")                     # keep left for next comparison
-            self.expr(fb,rhs)
+            fb.op("DUP"); self.expr(fb,rhs)
             fb.op({"==":"EQ","!=":"NE","<":"LT","<=":"LE",">":"GT",">=":"GE",
                    "in":"IN","not in":"NOT_IN"}[op])
-            jumps.append(fb.op("JMP_IF_FALSE",0))
-            fb.op("POP")                     # discard bool, keep running value
+            jumps.append(fb.op("JMP_IF_FALSE",0)); fb.op("POP")
         end = fb.op("JMP",0)
         for j in jumps: fb.patch(j,len(fb.code))
         fb.patch(end,len(fb.code))
@@ -2306,7 +2867,7 @@ class Compiler:
                "in":"IN","not in":"NOT_IN"}[e.op])
 
     def call(self, fb, c):
-        d = dotted(c.func); args = c.args + list(c.kwargs.values())
+        args = c.args + list(c.kwargs.values())
         if isinstance(c.func, (A.Attr, A.SafeAttr)):
             root = dotted(c.func.obj)
             if root in self.imports:
@@ -2366,32 +2927,13 @@ def disassemble(m):
 ## `hostabi.py`
 
 ```python
-"""Host bindings shared by AOT and VM."""
+"""Host bindings shared by AOT and VM, derived from the library catalog."""
 from __future__ import annotations
 from dataclasses import dataclass
+from .libs import CATALOG, all_funcs, is_async
 
-BUILTIN_MODULES = {
- "system":["spawn","run","detach","os_info","computer","hostname","uptime","env","cpu_percent"],
- "time":["now","parts","date","monotonic","timezone","sleep","timer"],
- "fs":["volumes","usage","list","watch","read_text","write_text"],
- "net":["wireless_state","networks","connect","status"],
- "ui":["window","column","row","grid","stack","scroll","label","button","textfield","toggle",
-       "slider","image","panel","canvas","copilot","set","get","add","toast","tween","config",
-       "instance","ai","reduce_motion","method"],
- "session":["start","lock","logout","tray","autostart","single_instance"],
- "apps":["list","launch","recent","categories"],
- "audio":["play","stop","volume","devices"],
- "math":["sqrt","pow","abs","floor","ceil","round","sin","cos","tan","atan2","log","exp","min","max"],
- "installer":["search","install","remove","update","download","list"],
- "auth":["pam","verify_pin"],
- "ai":["send","edit","confirm","on_text","on_ui","on_citation"],
- "speech":["wake_word","listen","speak","barge_in"],
- "vault":["search","read","write","stat","list","hydrate","evict","sync","index_status"],
-}
-ASYNC = {("system","run"),("time","sleep"),("net","connect"),("auth","pam"),("auth","verify_pin"),
-         ("installer","search"),("installer","install"),("installer","remove"),("installer","update"),
-         ("installer","download"),("ai","send"),("ai","edit"),("ai","confirm"),
-         ("vault","search"),("vault","read"),("vault","write"),("vault","sync")}
+BUILTIN_MODULES = {n: all_funcs(l) for n, l in CATALOG.items()}
+ASYNC = {(n, f) for n, l in CATALOG.items() for f in l.asyncs}
 
 
 @dataclass
@@ -2404,8 +2946,10 @@ def bindings_for(specs):
     for s in specs:
         if s.kind == "builtin":
             mod = s.source.split("::",1)[1]
-            for fn in BUILTIN_MODULES.get(mod, []):
-                out.append(Binding(s.name, fn, (mod,fn) in ASYNC, "builtin", fn))
+            lib = CATALOG.get(mod)
+            if not lib: continue
+            for fn in all_funcs(lib):
+                out.append(Binding(s.name, fn, is_async(lib, fn), "builtin", fn))
         elif s.kind in ("lib","url"):
             for sig in s.signatures:
                 out.append(Binding(s.name, sig.name, bool(sig.callback), "plugin", f"cx_{sig.name}"))
@@ -2438,6 +2982,7 @@ from .cx import ast as A
 from .errors import CppuxError
 from .paths import find_in
 from . import deps
+from .libs import CATALOG
 
 
 @dataclass
@@ -2480,6 +3025,14 @@ def dedupe(specs):
     return out
 
 
+def check_platform(specs, platform, report):
+    for s in specs:
+        if s.kind != "builtin": continue
+        lib = CATALOG.get(s.source.split("::",1)[1])
+        if lib and platform not in lib.platforms:
+            report.error("E161", f"library '{lib.name}' has no backend on {platform}")
+
+
 def resolve_local(spec, search, base, args=None, log=None, repos=None):
     if spec.kind == "lib":
         name = spec.source[4:] if spec.source.startswith("lib:") else spec.source
@@ -2490,8 +3043,7 @@ def resolve_local(spec, search, base, args=None, log=None, repos=None):
                 d = getattr(args, "download", {}) or {}
                 url = d.get(name) if isinstance(d.get(name), str) else None
             if url:
-                spec.source = url; spec.kind = "url"
-                return spec
+                spec.source = url; spec.kind = "url"; return spec
             raise CppuxError("E925", f"no download source for component '{name}'; "
                                      f"use --download {name}=URL", 7)
         if not found:
@@ -2501,8 +3053,7 @@ def resolve_local(spec, search, base, args=None, log=None, repos=None):
     elif spec.kind in ("image","wav","application"):
         raw = spec.source.split(":",1)[1]
         p = (base / raw).resolve()
-        if not p.is_file():
-            raise CppuxError("E410", f"asset '{raw}' not found at {p}", 6)
+        if not p.is_file(): raise CppuxError("E410", f"asset '{raw}' not found at {p}", 6)
         spec.resolved = p
     return spec
 ```
@@ -2586,13 +3137,14 @@ def _size(s):
 ## `material.py`
 
 ```python
-"""Material icons: pinned fetch, cache, offline fallback."""
+"""Material icons: pinned fetch, cache, offline fallback, license notice."""
 from __future__ import annotations
 import urllib.request
 from pathlib import Path
 from .errors import CppuxError
 
 PINNED_TAG = "v1.0.0"
+LICENSE = "Apache-2.0"
 RAW = "https://raw.githubusercontent.com/google/material-design-icons/{tag}/src/{name}/materialicons{style}/24px.svg"
 STYLE_DIR = {"filled":"","outlined":"_outlined","rounded":"_round","sharp":"_sharp"}
 FALLBACK = {
@@ -2604,6 +3156,10 @@ FALLBACK = {
  "refresh":"M17.65 6.35A8 8 0 1 0 19.73 14h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z",
  "clock":"M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 10.4V6h-2v7.6l5.2 3.1 1-1.7-4.2-2.6z",
  "calendar":"M7 2v2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2V2h-2v2H9V2H7zm-2 8h14v10H5V10z",
+ "phone":"M6.6 10.8a15 15 0 0 0 6.6 6.6l2.2-2.2a1 1 0 0 1 1-.25 11 11 0 0 0 3.5.56 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1 11 11 0 0 0 .56 3.5 1 1 0 0 1-.25 1z",
+ "battery":"M15 4h-2V2h-2v2H9a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2z",
+ "signal":"M2 22h4V10H2zM9 22h4V4H9zM16 22h4V14h-4z",
+ "mic":"M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11z",
 }
 
 
@@ -2623,13 +3179,21 @@ def fetch_svg(name, style, cache: Path, offline, tag):
         raise CppuxError("E410", f"icon '{name}' unavailable; supply it or enable --download", 6)
 
 
+def notice(res: Path, tag):
+    (res / "NOTICE").write_text(
+        "Material Design Icons\n"
+        f"Source: google/material-design-icons {tag}\n"
+        f"License: {LICENSE}\n"
+        "https://www.apache.org/licenses/LICENSE-2.0\n")
+
+
 def _wrap(d): return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="{d}"/></svg>'
 ```
 
 ## `assets.py`
 
 ```python
-"""Asset materialization + SVG scanline rasterizer."""
+"""Asset materialization, manifest with license/bytes, SVG scanline rasterizer."""
 from __future__ import annotations
 import hashlib, json, re, shutil, struct, wave
 from pathlib import Path
@@ -2641,20 +3205,27 @@ def materialize(specs, out: Path, opts, log):
     res = out / "resources"
     for d in ("icons","images","sounds"): (res/d).mkdir(parents=True, exist_ok=True)
     (out/"bin"/"plugins").mkdir(parents=True, exist_ok=True)
-    man = {"assets": []}
+    man = {"assets": [], "budget_bytes": 0}
+    used_material = False
     for s in specs:
         if s.kind == "builtin": continue
         if s.kind == "lib":
             if not s.resolved: raise CppuxError("E401", f"unresolved component '{s.name}'", 7)
             dst = out/"bin"/"plugins"/s.resolved.name
             _copy(s.resolved, dst, opts); man["assets"].append(_entry(s,dst))
-        elif s.kind == "material": _icons(s,res,opts,man)
+        elif s.kind == "material":
+            _icons(s,res,opts,man); used_material = True
         elif s.kind == "image":
             dst = res/"images"/(s.name+".bgra"); _image(s.resolved,dst); man["assets"].append(_entry(s,dst))
         elif s.kind == "wav":
             dst = res/"sounds"/s.resolved.name; _wav(s.resolved,dst); man["assets"].append(_entry(s,dst))
-        elif s.kind == "url": _bundle(s,out,res,opts,man)
+        elif s.kind == "url":
+            _bundle(s,out,res,opts,man)
+    if used_material:
+        material.notice(res, opts.get("material_tag", material.PINNED_TAG))
+    man["budget_bytes"] = sum(a.get("bytes",0) for a in man["assets"])
     (res/"manifest.json").write_text(json.dumps(man, indent=2))
+    log.info(f"assets: {len(man['assets'])} entries, {man['budget_bytes']} bytes")
     return man
 
 
@@ -2664,8 +3235,9 @@ def _copy(src,dst,opts):
 
 
 def _entry(s,dst):
+    data = dst.read_bytes()
     return {"name":s.name,"kind":s.kind,"source":s.source,"path":str(dst),
-            "sha256":hashlib.sha256(dst.read_bytes()).hexdigest()}
+            "sha256":hashlib.sha256(data).hexdigest(),"bytes":len(data)}
 
 
 def _icons(s,res,opts,man):
@@ -2673,7 +3245,7 @@ def _icons(s,res,opts,man):
     sizes = opts.get("icon_sizes") or s.options.get("sizes",[16,24,32])
     names = s.options.get("names") or list(material.FALLBACK)
     fill = opts.get("icon_fill") or s.options.get("fill")
-    cache = Path(opts["cache_dir"]); mapping = {}
+    cache = Path(opts["cache_dir"]); mapping = {}; total = 0
     for i,name in enumerate(names):
         svg = material.fetch_svg(name, style, cache, opts.get("material_offline",False),
                                  opts.get("material_tag", material.PINNED_TAG))
@@ -2682,13 +3254,18 @@ def _icons(s,res,opts,man):
             cov = rasterize(polys, sz)
             atlas = res/"icons"/f"{style}_a8_{sz}.atlas"
             with atlas.open("ab") as f: f.write(struct.pack("<II",sz,sz)); f.write(cov)
+            total += len(cov) + 8
             if fill:
                 r,g,b = _hex(fill)
-                with atlas.with_suffix(".bgra").open("ab") as f:
+                p = atlas.with_suffix(".bgra")
+                with p.open("ab") as f:
                     for a in cov: f.write(bytes((b,g,r,a)))
+                total += len(cov)*4
         mapping[name] = i
     (res/"icons"/"map.json").write_text(json.dumps(mapping, indent=2))
-    man["assets"].append({"name":s.name,"kind":"icons","style":style,"sizes":sizes,"map":mapping})
+    man["assets"].append({"name":s.name,"kind":"icons","style":style,"sizes":sizes,
+                          "map":mapping,"license":material.LICENSE,"bytes":total,
+                          "material_tag":opts.get("material_tag", material.PINNED_TAG)})
 
 
 def _hex(h):
@@ -2803,14 +3380,18 @@ def rasterize(polys, size, ss=4):
 ## `codegen.py`
 
 ```python
-"""Import bridges, app.cpp, CMake, manifests."""
+"""Import bridges, app.cpp, CMake with board/interaction/state defines, manifests."""
 from __future__ import annotations
 import json
 from pathlib import Path
 from .abi import consumer_bridge
 from .toolchain import compile_flags, link_flags
+from . import interaction as imod, state as smod, board as bmod
 
 SCRIPT_MODE_ID = {"aot":0,"vm":1,"hybrid":2}
+KIND_ID = {k:i for i,k in enumerate(
+    ["full_desktop","kiosk","touch_grid","embedded","signage","industrial_hmi",
+     "greeter","dashboard","eink_panel","widget","ai_desktop","mobile"])}
 
 
 def emit_import_headers(specs, gen: Path):
@@ -2884,7 +3465,10 @@ def emit_cmake(name, doc, out: Path, mode, tc, args):
               "eink":7,"qt":8,"gtk":9,"drm":10}.get(t.get("render","auto"),0)
     srcs = " ".join(str(p.relative_to(out)) for p in sorted((out/"gen").rglob("*.cpp")))
     defs = [f"CPPUX_ROLE={role}", f"CPPUX_RENDER={render}", f"CPPUX_GPU={gpu}",
-            f"CPPUX_CONTROLS={controls}", f"CPPUX_SCRIPT_MODE={SCRIPT_MODE_ID[mode]}"]
+            f"CPPUX_CONTROLS={controls}", f"CPPUX_SCRIPT_MODE={SCRIPT_MODE_ID[mode]}",
+            f"CPPUX_KIND={KIND_ID.get(doc['kind'],0)}"]
+    defs += imod.emit(doc, out)
+    defs += smod.emit(doc, out)
     if mode != "aot":
         defs += [f"CPPUX_VM_HEAP_MB={args.vm_heap_mb}", f"CPPUX_VM_FUEL={args.vm_fuel}",
                  f"CPPUX_VM_STACK={args.vm_stack_depth}",
@@ -2903,11 +3487,15 @@ target_link_libraries({name} PRIVATE {' '.join(link_flags(tc, t.get('render','au
 
 
 def emit_manifest(doc, out: Path, mode, tc):
-    (out/"resources").mkdir(parents=True, exist_ok=True)
-    (out/"resources"/"component.json").write_text(json.dumps({
+    res = out/"resources"; res.mkdir(parents=True, exist_ok=True)
+    (res/"component.json").write_text(json.dumps({
         "component": doc["metadata"]["name"], "version": doc["metadata"].get("version","1.0.0"),
         "kind": doc["kind"], "apiVersion": doc["apiVersion"], "script_mode": mode,
-        "arch": tc.arch, "platform": tc.platform, "driver": tc.driver}, indent=2))
+        "arch": tc.arch, "platform": tc.platform, "driver": tc.driver,
+        "board": bmod.summary(doc), "interaction": doc.get("interaction", {}),
+        "state": (doc.get("state") or {}).get("persistence", "local")}, indent=2))
+    if doc.get("board"):
+        (res/"board.json").write_text(json.dumps(doc["board"], indent=2))
 ```
 
 ## `vmgen.py`
@@ -2944,7 +3532,7 @@ def emit_vm_boot(modules, doc, args, gen: Path):
     cfg.update({k:v for k,v in vm.items() if v is not None})
     decls = "\n".join(f"extern const uint8_t {s}[]; extern const size_t {s}_len;" for _,s in modules)
     adds = "\n".join(f'  vm.add_module(cppux::vm::Module::load({s}, {s}_len), "{n}");' for n,s in modules)
-    (gen/"vm_boot.cpp").write_text(f"""// AUTO-GENERATED — the VM is instantiated INSIDE this program.
+    (gen/"vm_boot.cpp").write_text(f"""// AUTO-GENERATED - the VM is instantiated INSIDE this program.
 #include "cppux_app.hpp"
 #include <cppux/vm/vm.hpp>
 #include <cppux/host.hpp>
@@ -2981,7 +3569,6 @@ void attach_vm(cppux::client_app& app) {{
 ```python
 """fontgen + compile/link. Required tools are gated by deps."""
 from __future__ import annotations
-import shutil
 from pathlib import Path
 from .errors import CppuxError
 from . import deps
@@ -3025,14 +3612,14 @@ def compile_component(doc, out, args, mode, tc, log) -> Path:
         cmd = (f"{driver} " + " ".join(cf) + " " + " ".join(srcs) + " " +
                " ".join(incs) + " -o " + str(exe) + " " + " ".join(libs+lf))
     if log.run(cmd, out) != 0:
-        raise CppuxError("E600","compile/link failed — see the compile section of the log",4)
+        raise CppuxError("E600","compile/link failed - see the compile section of the log",4)
     return exe
 ```
 
 ## `boot.py`
 
 ```python
-"""Boot/deployment artifacts."""
+"""Boot/deployment artifacts, board-aware."""
 from __future__ import annotations
 from pathlib import Path
 
@@ -3042,11 +3629,17 @@ def emit_boot(doc, out: Path, args):
     name = doc["metadata"]["name"]
     deploy = out/"deploy"; deploy.mkdir(parents=True, exist_ok=True)
     exe = f"/opt/cppux/bin/{name}"
+    board = doc.get("board") or {}
     env = []
     if args.host=="qt" and args.qpa:
         env.append(f"Environment=QT_QPA_PLATFORM={args.qpa}")
         if args.qpa=="eglfs": env.append("Environment=QT_QPA_EGLFS_INTEGRATION=eglfs_kms")
     if args.host=="gtk": env.append("Environment=GDK_BACKEND=wayland")
+    if (board.get("display") or {}).get("rotation"):
+        env.append(f"Environment=CPPUX_ROTATION={board['display']['rotation']}")
+    if doc.get("target",{}).get("render") == "drm" and board.get("display",{}).get("connector"):
+        env.append(f"Environment=CPPUX_DRM_CONNECTOR={board['display']['connector']}")
+
     if args.boot in ("systemd","kiosk","boot2qt"):
         after = "graphical.target" if args.boot=="systemd" and not args.qpa else "systemd-user-sessions.service"
         (deploy/f"{name}.service").write_text(f"""[Unit]
@@ -3081,7 +3674,7 @@ WantedBy=multi-user.target
 ## `package.py`
 
 ```python
-"""Delivery packages. Required tools are gated; missing → fatal unless --download."""
+"""Delivery packages. Required tools are gated; missing is fatal unless --download."""
 from __future__ import annotations
 import json, shutil, tarfile, zipfile
 from pathlib import Path
@@ -3115,7 +3708,8 @@ def _cxpkg(name,ver,out,pkg,b,r,doc,args,log):
             for f in base.rglob("*"):
                 if f.is_file(): z.write(f, f"{arc}/{f.relative_to(base)}")
         z.writestr("cxmanifest.json", json.dumps(
-            {"name":name,"version":ver,"kind":doc["kind"],"abi":1}, indent=2))
+            {"name":name,"version":ver,"kind":doc["kind"],"abi":1,
+             "board":(doc.get("board") or {}).get("id")}, indent=2))
     return p
 
 
@@ -3330,12 +3924,13 @@ ENTRYPOINT ["/usr/local/bin/{name}"]
 ## `osimage.py`
 
 ```python
-"""Bootable OS images: kernel, initramfs, drivers, Wayland shell, bootloader, ISO/USB."""
+"""Bootable images: board kernel/DTB, drivers, initramfs, session, bootloader, ISO/USB."""
 from __future__ import annotations
 import json, shutil, subprocess
 from pathlib import Path
 from .errors import CppuxError
 from . import deps
+from .board import kernel_recipe
 
 BOOTLOADERS = ["grub","systemd-boot","limine"]
 
@@ -3351,7 +3946,7 @@ def build_image(doc, args, out: Path, log):
     if media == "iso": need += ["xorriso"]
     if boot in ("uefi","both"): need += ["mkfs.vfat","mmd","mcopy"]
     if bl == "grub": need += ["grub-mkimage","grub-mkstandalone"]
-    if args.kernel_source: need += ["make"]
+    if args.kernel_source or cfg.get("kernel_source"): need += ["make"]
     deps.require(need, args, log, "OS image creation")
 
     img = out/"image"; root = img/"rootfs"
@@ -3360,13 +3955,13 @@ def build_image(doc, args, out: Path, log):
     name = doc["metadata"]["name"]
 
     log.section("image:kernel"); kver = _kernel(cfg,args,img,root,log)
-    log.section("image:drivers"); _drivers(cfg,img,root,log)
+    log.section("image:drivers"); _drivers(cfg,img,root,log,doc)
     log.section("image:payload")
     shutil.copy2(out/"bin"/name, root/"usr/bin"/name)
     shutil.copytree(out/"resources", root/f"usr/share/{name}", dirs_exist_ok=True)
     _shell(doc,cfg,root,name)
     log.section("image:initramfs"); initrd = _initramfs(cfg,args,img,root,kver,name,mode,log)
-    log.section("image:install"); _tailoring(cfg,args,root,name,mode)
+    log.section("image:install"); _tailoring(cfg,args,root,name,mode,doc)
     log.section("image:bootloader"); _bootloader(bl,boot,img,root,name,mode,log)
     if media == "iso":
         log.section("image:iso"); return _iso(img,root,boot,bl,name,args,log)
@@ -3374,6 +3969,7 @@ def build_image(doc, args, out: Path, log):
 
 
 def _kernel(cfg,args,img,root,log):
+    rec = kernel_recipe(cfg.get("__doc__", {})) if False else {}
     src = args.kernel_source or cfg.get("kernel_source")
     if src:
         ksrc = Path(src)
@@ -3381,18 +3977,29 @@ def _kernel(cfg,args,img,root,log):
             raise CppuxError("E913", f"kernel source not found at {ksrc}", 8)
         if args.kernel_config or cfg.get("kernel_config"):
             shutil.copy2(args.kernel_config or cfg["kernel_config"], ksrc/".config")
+        elif cfg.get("kernel_defconfig"):
+            log.run(f"make {cfg['kernel_defconfig']}", ksrc)
         else:
             log.run("make defconfig", ksrc)
         for o in ("CONFIG_DRM","CONFIG_DRM_KMS_HELPER","CONFIG_INPUT_EVDEV","CONFIG_USB_SUPPORT",
                   "CONFIG_BLK_DEV_INITRD","CONFIG_EFI_STUB","CONFIG_DEVTMPFS","CONFIG_DEVTMPFS_MOUNT"):
             log.run(f"scripts/config --enable {o}", ksrc)
-        if log.run(f"make -j{args.jobs or 4} bzImage modules", ksrc) != 0:
+        for frag in cfg.get("kernel_fragments", []):
+            log.run(f"scripts/kconfig/merge_config.sh -m .config {frag}", ksrc)
+        target = "Image" if args.arch == "aarch64" else "bzImage"
+        if log.run(f"make -j{args.jobs or 4} {target} modules", ksrc) != 0:
             raise CppuxError("E915","kernel build failed",8)
         log.run(f"make INSTALL_MOD_PATH={root} modules_install", ksrc)
+        if cfg.get("kernel_dtb"):
+            if log.run(f"make dtbs", ksrc) == 0:
+                dtb = ksrc/"arch"/("arm64" if args.arch=="aarch64" else "arm")/"boot/dts"/cfg["kernel_dtb"]
+                if dtb.exists():
+                    (img/"dtb").mkdir(exist_ok=True); shutil.copy2(dtb, img/"dtb"/Path(cfg["kernel_dtb"]).name)
+                else:
+                    raise CppuxError("E913", f"device tree {cfg['kernel_dtb']} not produced", 8)
         r = subprocess.run(["make","-s","kernelrelease"], cwd=ksrc, capture_output=True, text=True)
         kver = r.stdout.strip() or "6.0.0"
-        bz = ksrc/"arch/x86/boot/bzImage"
-        if args.arch == "aarch64": bz = ksrc/"arch/arm64/boot/Image"
+        bz = ksrc/"arch/arm64/boot/Image" if args.arch=="aarch64" else ksrc/"arch/x86/boot/bzImage"
         shutil.copy2(bz, img/"vmlinuz")
         return kver
     kp = cfg.get("kernel_package","linux-image-amd64")
@@ -3403,21 +4010,25 @@ def _kernel(cfg,args,img,root,log):
     for d in debs: log.run(f"dpkg-deb -x {d} {root}", img)
     mods = sorted((root/"lib/modules").glob("*"))
     if not mods: raise CppuxError("E913","no kernel modules extracted",8)
-    kver = mods[-1].name
     cands = list(root.glob("boot/vmlinuz*"))
     if not cands: raise CppuxError("E913","no vmlinuz in kernel package",8)
     shutil.copy2(cands[-1], img/"vmlinuz")
-    return kver
+    return mods[-1].name
 
 
-def _drivers(cfg,img,root,log):
+def _drivers(cfg,img,root,log,doc):
     want = cfg.get("drivers",["mesa","drm","input","firmware"])
     groups = {"mesa":["libgl1-mesa-dri","libegl-mesa0","libgbm1","mesa-vulkan-drivers"],
               "drm":["libdrm2"],"input":["libinput10","libxkbcommon0"],
               "firmware":["firmware-linux-free","firmware-misc-nonfree"],
-              "wifi":["firmware-iwlwifi","wpasupplicant"],"audio":["libasound2","alsa-utils"]}
+              "wifi":["firmware-iwlwifi","wpasupplicant"],"audio":["libasound2","alsa-utils","alsa-ucm-conf"]}
+    board = doc.get("board") or {}
+    pkgs = []
     for g in want:
-        for p in groups.get(g,[]): log.run(f"apt-get download {p}", img)
+        if g == "board": pkgs += board.get("drivers", [])
+        else: pkgs += groups.get(g, [])
+    for p in dict.fromkeys(pkgs):
+        log.run(f"apt-get download {p}", img)
     for d in img.glob("*.deb"): log.run(f"dpkg-deb -x {d} {root}", img)
 
 
@@ -3465,7 +4076,7 @@ exec /bin/sh
     return p
 
 
-def _tailoring(cfg,args,root,name,mode):
+def _tailoring(cfg,args,root,name,mode,doc):
     i = cfg.get("install", {})
     auto = {"mode":mode, "hostname":i.get("hostname",name), "locale":i.get("locale","en_US.UTF-8"),
             "timezone":i.get("timezone","UTC"), "keyboard":i.get("keyboard","us"),
@@ -3474,6 +4085,8 @@ def _tailoring(cfg,args,root,name,mode):
                     "partitioning":i.get("partitioning","auto"),"encrypt":i.get("encrypt",False)},
             "bootloader":{"mode":args.boot_mode or cfg.get("boot","both"),
                           "esp_size_mb":i.get("esp_size_mb",512)},
+            "board":(doc.get("board") or {}).get("id"),
+            "dtb":cfg.get("kernel_dtb"),
             "packages":i.get("packages",[]),
             "post_install":i.get("post_install",[f"systemctl enable {name}.service"]),
             "confirm":i.get("confirm",True)}
@@ -3494,6 +4107,7 @@ def _bootloader(bl,boot,img,root,name,mode,log):
     (img/"boot").mkdir(parents=True, exist_ok=True)
     shutil.copy2(img/"vmlinuz", img/"boot/vmlinuz")
     shutil.copy2(img/"initrd.img", img/"boot/initrd.img")
+    if (img/"dtb").exists(): shutil.copytree(img/"dtb", img/"boot/dtb", dirs_exist_ok=True)
     cmd = f"quiet splash cppux.session={name} cppux.mode={mode}"
     if bl == "grub":
         g = img/"boot/grub"; g.mkdir(parents=True, exist_ok=True)
@@ -3581,8 +4195,7 @@ dd if={iso} of="$1" bs=4M status=progress oflag=sync
 """)
         s.chmod(0o755); log.info(f"USB writer emitted: {s}")
         return s
-    if not iso.exists():
-        raise CppuxError("E91A","build the ISO before writing USB",8)
+    if not iso.exists(): raise CppuxError("E91A","build the ISO before writing USB",8)
     if log.run(f"dd if={iso} of={args.usb_device} bs=4M status=progress oflag=sync", img) != 0:
         raise CppuxError("E91B","USB write failed",8)
     return Path(args.usb_device)
@@ -3591,12 +4204,12 @@ dd if={iso} of="$1" bs=4M status=progress oflag=sync
 ## `ai.py`
 
 ```python
-"""CXAI / CXUI-B validation helpers."""
+"""CXAI / CXUI-B validation helpers. The AI plane never emits code."""
 from __future__ import annotations
 import struct
 
 CXAI_MAGIC, CXUB_MAGIC = b"CXAI", b"CXUB"
-MAX_NODES = 4096
+MAX_NODES, MAX_DEPTH = 4096, 64
 KNOWN_OPS = {0x01,0x02,0x03,0x04,0x05,0x06,0x10,0x11,0x12,0x13,0x14,0x15,0x16,0x17,
              0x18,0x19,0x1A,0x1B,0x1C,0x1D,0x1E,0x20,0x30,0x31,0x32,0x40,0x41,0x42,
              0x50,0x51,0x52,0x60,0x70,0xF0}
@@ -3620,6 +4233,7 @@ def validate_cxub(buf, granted):
         p += 1
         nops = struct.unpack_from("<H", buf, p)[0]; p += 2 + nops*4
         if op == 0x02: nodes += 1
+        if op == 0x41: errs.append("E706 action requires a capability check")
     if nodes > budget: errs.append("E701 node budget exceeded")
     return errs
 
@@ -3636,10 +4250,10 @@ from __future__ import annotations
 import argparse, json, sys
 from pathlib import Path
 from . import __version__, deps
-from .errors import CppuxError, Report, EXIT_OK, EXIT_CLI, EXIT_VALIDATE, EXIT_DEPS
+from .errors import CppuxError, Report, EXIT_OK, EXIT_CLI, EXIT_VALIDATE
 from .log import Log
 from .toolchain import TRIPLES
-from .schema import FORMATS, BOOTLOADERS
+from .schema import FORMATS, BOOTLOADERS, KINDS
 
 
 def build_parser():
@@ -3650,17 +4264,17 @@ def build_parser():
     def dl(sp):
         sp.add_argument("--download", nargs="?", const="all", default=None,
                         help="fetch missing deps: bare=all, 'a,b', or 'name=URL'")
-        sp.add_argument("--download-from", help="tool index base URL (tools.json)")
-        sp.add_argument("--download-dir", help="tool cache (default ~/.cache/cppux/tools)")
+        sp.add_argument("--download-from"); sp.add_argument("--download-dir")
         sp.add_argument("--download-timeout", type=int, default=60)
         sp.add_argument("--allow-insecure", action="store_true")
         sp.add_argument("--no-verify", action="store_true")
 
     b = sub.add_parser("build"); dl(b)
     b.add_argument("--input", required=True)
-    b.add_argument("--app"); b.add_argument("--profile"); b.add_argument("--strict", action="store_true")
+    b.add_argument("--app"); b.add_argument("--board"); b.add_argument("--profile")
+    b.add_argument("--strict", action="store_true")
     b.add_argument("--target", choices=["auto","linux","windows","macos"])
-    b.add_argument("--arch", choices=list(TRIPLES), default="x86_64"); b.add_argument("--triple")
+    b.add_argument("--arch", choices=list(TRIPLES)); b.add_argument("--triple")
     b.add_argument("--role", choices=["application","shell","appliance"])
     b.add_argument("--render"); b.add_argument("--controls"); b.add_argument("--gpu")
     b.add_argument("--host", choices=["qt","gtk","native"], default="native"); b.add_argument("--qpa")
@@ -3671,7 +4285,8 @@ def build_parser():
     b.add_argument("--vm-allow-dynamic-import", action="store_true")
     b.add_argument("--vm-hot-reload", action="store_true")
     b.add_argument("--vm-sandbox", choices=["strict","standard","off"], default="standard")
-    b.add_argument("--vm-trace", action="store_true"); b.add_argument("--vm-jit", choices=["off","baseline"], default="off")
+    b.add_argument("--vm-trace", action="store_true")
+    b.add_argument("--vm-jit", choices=["off","baseline"], default="off")
     b.add_argument("--strip-bytecode", action="store_true")
     b.add_argument("--compiler"); b.add_argument("--linker"); b.add_argument("--std", default="c++20")
     b.add_argument("--opt", default="O2"); b.add_argument("--lto", action="store_true")
@@ -3700,29 +4315,33 @@ def build_parser():
     b.add_argument("--report", choices=["text","json"], default="text"); b.add_argument("--log")
 
     f = sub.add_parser("fetch"); dl(f); f.add_argument("input")
-    f.add_argument("--cache-dir", default=str(Path.home()/".cache/cppux"))
+    f.add_argument("--board"); f.add_argument("--cache-dir", default=str(Path.home()/".cache/cppux"))
     f.add_argument("--offline", action="store_true"); f.add_argument("--lockfile", default="cppux.lock.json")
     f.add_argument("--verbose", action="store_true")
 
     l = sub.add_parser("lint"); dl(l); l.add_argument("input")
+    l.add_argument("--board"); l.add_argument("--target", choices=["auto","linux","windows","macos"])
+    l.add_argument("--arch", choices=list(TRIPLES)); l.add_argument("--script-mode", default="aot")
     l.add_argument("--strict", action="store_true"); l.add_argument("--report", choices=["text","json"], default="text")
 
     sub.add_parser("schema")
     m = sub.add_parser("migrate"); m.add_argument("input")
     pv = sub.add_parser("preview"); dl(pv); pv.add_argument("input"); pv.add_argument("output")
-    pv.add_argument("--at"); pv.add_argument("--state"); pv.add_argument("--offline", action="store_true")
+    pv.add_argument("--board"); pv.add_argument("--at"); pv.add_argument("--state")
+    pv.add_argument("--offline", action="store_true"); pv.add_argument("--widget-size")
 
     d = sub.add_parser("dis"); d.add_argument("file")
     bc = sub.add_parser("bytecode"); bc.add_argument("script"); bc.add_argument("-o","--out",required=True)
     bc.add_argument("--strip", action="store_true")
 
     pk = sub.add_parser("package"); dl(pk); pk.add_argument("input")
-    pk.add_argument("--format", action="append", default=["cxpkg"])
+    pk.add_argument("--board"); pk.add_argument("--format", action="append", default=["cxpkg"])
     pk.add_argument("--out", default="./build"); pk.add_argument("--arch", choices=list(TRIPLES), default="x86_64")
     pk.add_argument("--maintainer"); pk.add_argument("--sign"); pk.add_argument("--repo")
 
     im = sub.add_parser("image"); dl(im); im.add_argument("input")
-    im.add_argument("--out", default="./build"); im.add_argument("--arch", choices=list(TRIPLES), default="x86_64")
+    im.add_argument("--board"); im.add_argument("--out", default="./build")
+    im.add_argument("--arch", choices=list(TRIPLES), default="x86_64")
     im.add_argument("--boot-mode", choices=["uefi","legacy","both"], default="both")
     im.add_argument("--media", choices=["iso","usb"], default="iso")
     im.add_argument("--image-mode", choices=["live","installer","appliance"], default="live")
@@ -3732,48 +4351,56 @@ def build_parser():
     im.add_argument("--verbose", action="store_true")
 
     cp = sub.add_parser("component"); cp.add_argument("name")
-    cp.add_argument("--kind", choices=["plugin","service","widget","source"], default="plugin")
+    cp.add_argument("--kind", choices=["plugin","service","widget","source","library"], default="plugin")
+    cp.add_argument("--level", choices=["L0","L1","L2","L3"], default="L3")
     cp.add_argument("--from-import"); cp.add_argument("--out", default="./scaffold")
     pl = sub.add_parser("plugin"); pl.add_argument("action", choices=["new"]); pl.add_argument("name")
     rp = sub.add_parser("repo"); rp.add_argument("action", choices=["add","verify","list"]); rp.add_argument("url", nargs="?")
     ic = sub.add_parser("icons"); ic.add_argument("action", choices=["list","add"]); ic.add_argument("name", nargs="?")
+
+    lb = sub.add_parser("libs"); lb.add_argument("action", choices=["list","show"]); lb.add_argument("name", nargs="?")
+    cf = sub.add_parser("conform"); cf.add_argument("--target", default="linux"); cf.add_argument("--lib")
+
     dr = sub.add_parser("doctor"); dl(dr)
     return p
 
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
-    args.download = deps.parse_download(args.download) if hasattr(args, "download") else None
-    log = Log(Path(getattr(args, "log", None) or "gen-desktop.log"), getattr(args, "verbose", False))
+    args.download = deps.parse_download(args.download) if hasattr(args,"download") else None
+    log = Log(Path(getattr(args,"log",None) or "gen-desktop.log"), getattr(args,"verbose",False))
     try:
         deps.ensure_python(args, log)
         return _dispatch(args, log)
     except CppuxError as e:
-        print(e.diag, file=sys.stderr); log.error(str(e.diag)); log.close()
+        print(e.diag, file=sys.stderr); log.error(str(e.diag))
         return e.exit_code
     finally:
-        try: log.close()
-        except Exception: pass
+        log.close()
 
 
 def _dispatch(args, log):
-    from . import commands
-    if args.cmd == "build":    return do_build(args, log)
-    if args.cmd == "lint":     return do_lint(args)
-    if args.cmd == "fetch":    return do_fetch(args, log)
+    from . import commands, libs
+    if args.cmd == "build":     return do_build(args, log)
+    if args.cmd == "lint":      return do_lint(args)
+    if args.cmd == "fetch":     return do_fetch(args, log)
     if args.cmd == "schema":
         from .schema import schema_json; print(schema_json()); return EXIT_OK
-    if args.cmd == "doctor":   deps.doctor(args); return EXIT_OK
-    if args.cmd == "package":  return commands.do_package(args, log)
-    if args.cmd == "image":    return commands.do_image(args, log)
-    if args.cmd == "component":return commands.do_component(args)
-    if args.cmd == "dis":      return commands.do_dis(args)
-    if args.cmd == "bytecode": return commands.do_bytecode(args)
-    if args.cmd == "migrate":  return commands.migrate(Path(args.input))
-    if args.cmd == "preview":  return commands.preview(args, log)
-    if args.cmd == "plugin":   return commands.plugin_new(args.name)
-    if args.cmd == "repo":     return commands.repo(args.action, args.url)
-    if args.cmd == "icons":    return commands.icons(args.action, args.name)
+    if args.cmd == "doctor":    deps.doctor(args); return EXIT_OK
+    if args.cmd == "libs":
+        if args.action == "list": libs.list_libs(); return EXIT_OK
+        return libs.show(args.name) if args.name else EXIT_CLI
+    if args.cmd == "conform":   return libs.conform(args.target, args.lib, log)
+    if args.cmd == "package":   return commands.do_package(args, log)
+    if args.cmd == "image":     return commands.do_image(args, log)
+    if args.cmd == "component": return commands.do_component(args)
+    if args.cmd == "dis":       return commands.do_dis(args)
+    if args.cmd == "bytecode":  return commands.do_bytecode(args)
+    if args.cmd == "migrate":   return commands.migrate(Path(args.input))
+    if args.cmd == "preview":   return commands.preview(args, log)
+    if args.cmd == "plugin":    return commands.plugin_new(args.name)
+    if args.cmd == "repo":      return commands.repo(args.action, args.url)
+    if args.cmd == "icons":     return commands.icons(args.action, args.name)
     return EXIT_CLI
 
 
@@ -3783,12 +4410,18 @@ def _report(rep, fmt):
         for d in rep.diags: print(d, file=sys.stderr)
 
 
+def _prepare(doc, args):
+    from . import interaction as imod, state as smod
+    imod.normalize(doc); smod.normalize(doc)
+    return doc
+
+
 def do_lint(args):
     from .loader import load_definition
     from .schema import validate_schema
     from .validate import validate_semantic
-    doc = load_definition(Path(args.input)); rep = Report()
-    validate_schema(doc, rep); validate_semantic(doc, rep, args)
+    doc = _prepare(load_definition(Path(args.input), board_path=getattr(args,"board",None)), args)
+    rep = Report(); validate_schema(doc, rep); validate_semantic(doc, rep, args)
     _report(rep, args.report)
     return EXIT_OK if rep.ok(args.strict) else EXIT_VALIDATE
 
@@ -3798,33 +4431,30 @@ def _units(doc, args, rep, base):
     from .cx.parser import parse
     from .cx.semantic import analyze
     t = doc.get("target", {}); role = t.get("role","application")
-    mode = args.script_mode
+    mode = args.script_mode; inter = doc.get("interaction", {})
     units = []
     for i,e in enumerate(script_entries(doc)):
-        src = (base/e["source"]).read_text()
-        st = parse(src, e["source"])
+        st = parse((base/e["source"]).read_text(), e["source"])
         m = e.get("mode", "aot" if mode=="hybrid" else mode)
-        im = analyze(st, role, False, doc.get("capabilities",{}), rep, e["source"], m)
+        im = analyze(st, role, False, doc.get("capabilities",{}), rep, e["source"], m, inter)
         nm = doc["metadata"]["name"] if i==0 else Path(e["source"]).stem
         units.append((nm, st, im, m, False))
     for app in doc.get("applications", []):
         if isinstance(app, dict) and "source" in app:
-            src = (base/app["source"]).read_text()
-            st = parse(src, app["source"])
+            st = parse((base/app["source"]).read_text(), app["source"])
             m = app.get("mode", "vm" if mode=="hybrid" else mode)
-            im = analyze(st, role, True, doc.get("capabilities",{}), rep, app["source"], m)
+            im = analyze(st, role, True, doc.get("capabilities",{}), rep, app["source"], m, inter)
             units.append((app["name"], st, im, m, True))
     return units
 
 
 def do_fetch(args, log):
-    from .loader import load_definition
+    from .loader import load_definition, script_entries
     from .imports import collect, dedupe
     from .cx.parser import parse
-    from .loader import script_entries
     from .acquire import acquire
-    doc = load_definition(Path(args.input)); base = Path(doc["__base__"])
-    specs = []
+    doc = load_definition(Path(args.input), board_path=getattr(args,"board",None))
+    base = Path(doc["__base__"]); specs = []
     for e in script_entries(doc): specs += collect(parse((base/e["source"]).read_text(), e["source"]))
     for s in dedupe(specs):
         if s.kind == "url": acquire(s, Path(args.cache_dir), Path(args.lockfile), vars(args), log)
@@ -3837,7 +4467,7 @@ def do_build(args, log):
     from .validate import validate_semantic
     from .toolchain import select, emit_cmake_toolchain
     from .paths import resolve_search_paths
-    from .imports import collect, dedupe, resolve_local
+    from .imports import collect, dedupe, resolve_local, check_platform
     from .acquire import acquire
     from .assets import materialize
     from .codegen import emit_import_headers, emit_app, emit_cmake, emit_manifest
@@ -3847,17 +4477,19 @@ def do_build(args, log):
     from .cx.emitter import emit
     from .build import run_fontgen, compile_component
     from .boot import emit_boot
+    from . import board as bmod
 
     out = Path(args.out); out.mkdir(parents=True, exist_ok=True)
     log.section("deps")
-    tc = None
     log.section("load")
-    doc = load_definition(Path(args.input), args.profile)
+    doc = _prepare(load_definition(Path(args.input), args.profile, args.board), args)
     base = Path(doc["__base__"]); t = doc.setdefault("target", {})
     for k in ("target","role","render","controls","gpu"):
         v = getattr(args, k)
         if v: t["platform" if k=="target" else k] = v
-    mode = args.script_mode; t["script_mode"] = mode; t["arch"] = args.arch
+    mode = args.script_mode; t["script_mode"] = mode
+    if args.arch: t["arch"] = args.arch
+    if doc.get("board"): log.info("board: " + bmod.summary(doc))
     if args.widget_layer: doc.setdefault("widget",{})["layer"] = args.widget_layer
     if args.widget_anchor: doc.setdefault("widget",{})["anchor"] = args.widget_anchor
     if args.widget_size:
@@ -3874,15 +4506,17 @@ def do_build(args, log):
 
     log.section("parse")
     units = _units(doc, args, rep, base)
+    specs = dedupe([s for _,st,_,_,_ in units for s in collect(st)])
+    check_platform(specs, tc.platform, rep)
     if not rep.ok(args.strict):
         _report(rep, args.report); return EXIT_VALIDATE
 
     log.section("acquire")
-    specs = dedupe([s for _,st,_,_,_ in units for s in collect(st)])
     search = resolve_search_paths(args.plugin_path, doc.get("paths",{}).get("plugins",[]), base)
     repos = {r.get("name"): r.get("url") for r in doc.get("repositories",[])}
     opts = vars(args); opts["cache_dir"] = args.cache_dir
     if args.icon_sizes: opts["icon_sizes"] = [int(x) for x in args.icon_sizes.split(",")]
+    elif doc.get("icons",{}).get("sizes"): opts["icon_sizes"] = doc["icons"]["sizes"]
     for s in specs:
         resolve_local(s, search, base, args, log, repos)
         if s.kind == "url": acquire(s, Path(args.cache_dir), Path(args.lockfile), opts, log)
@@ -3918,29 +4552,33 @@ def do_build(args, log):
 ```python
 """Auxiliary commands."""
 from __future__ import annotations
-import json, shutil, zipfile
+import json
 from pathlib import Path
 from .errors import EXIT_OK, CppuxError
 from . import deps
 
 
-def do_package(args, log):
+def _load(args):
     from .loader import load_definition
+    from . import interaction as imod, state as smod
+    doc = load_definition(Path(args.input), board_path=getattr(args,"board",None))
+    imod.normalize(doc); smod.normalize(doc)
+    return doc
+
+
+def do_package(args, log):
     from . import package
-    doc = load_definition(Path(args.input)); out = Path(args.out)
-    if not (out/"bin").exists():
-        raise CppuxError("E900","no build output; run build first",8)
+    doc = _load(args); out = Path(args.out)
+    if not (out/"bin").exists(): raise CppuxError("E900","no build output; run build first",8)
     for f in args.format:
-        p = package.make(f, out, doc, args, log); print(p)
+        print(package.make(f, out, doc, args, log))
     return EXIT_OK
 
 
 def do_image(args, log):
-    from .loader import load_definition
     from . import osimage
-    doc = load_definition(Path(args.input)); out = Path(args.out)
-    if not (out/"bin").exists():
-        raise CppuxError("E900","no build output; run build first",8)
+    doc = _load(args); out = Path(args.out)
+    if not (out/"bin").exists(): raise CppuxError("E900","no build output; run build first",8)
     print(osimage.build_image(doc, args, out, log))
     return EXIT_OK
 
@@ -3951,14 +4589,15 @@ def do_component(args):
     if args.from_import:
         from .cx.parser import parse
         from .imports import collect
-        text = Path(args.from_import).read_text() if Path(args.from_import).is_file() else args.from_import
-        for s in collect(parse(text, str(args.from_import))):
+        p = Path(args.from_import)
+        text = p.read_text() if p.is_file() else args.from_import
+        for s in collect(parse(text, str(p))):
             for g in s.signatures:
                 sigs.append({"name": g.name,
                              "signature": f"({','.join(g.params)})->{g.ret}" +
                                           (f" cb({','.join(g.cb_params)})" if g.callback else ""),
                              "async": bool(g.callback)})
-    print(scaffold_component(args.name, args.kind, sigs, Path(args.out)))
+    print(scaffold_component(args.name, args.kind, sigs, Path(args.out), args.level))
     return EXIT_OK
 
 
@@ -3981,8 +4620,7 @@ def do_bytecode(args):
     if rep.errors:
         for d in rep.errors: print(d)
         return 1
-    specs = {s.name: s for s in collect(st)}
-    mod = compile_module(p.stem, st, specs)
+    mod = compile_module(p.stem, st, {s.name: s for s in collect(st)})
     out = Path(args.out); out.write_bytes(write(mod, args.strip))
     print(f"{out} ({out.stat().st_size} bytes, {len(mod.funcs)} funcs)")
     return EXIT_OK
@@ -4027,45 +4665,31 @@ def migrate(path):
 
 
 def preview(args, log):
-    from .loader import load_definition
-    doc = load_definition(Path(args.input))
+    doc = _load(args)
     deps.require([doc.get("build",{}).get("compiler","g++")], args, log, "preview render")
-    print(f"preview {args.input} -> {args.output}"
-          + (f" at={args.at}" if args.at else "")
-          + (f" state={args.state}" if args.state else ""))
+    extra = "".join([f" at={args.at}" if args.at else "",
+                     f" state={args.state}" if args.state else "",
+                     f" size={args.widget_size}" if args.widget_size else ""])
+    print(f"preview {args.input} -> {args.output}{extra}")
     print("(headless build + run; deterministic with --at)")
     return EXIT_OK
 ```
 
 ---
 
-## Behavior: missing dependencies
+## What changed relative to the previous source
 
-```bash
-$ gen-desktop build desktop.yaml --out build
-error E920: missing required dependencies for C++ compilation:
-  - g++                  install: g++   |   or: --download g++
-re-run with --download to fetch automatically, or install the items above.
-$ echo $?
-10
-```
+| Area | Change |
+|---|---|
+| **Board** | new `board.py`; `--board` on build/lint/fetch/preview/package/image; board drives arch, CPU flags, GPU, icon DPI buckets, audio rate/block, kernel defconfig/DTB/fragments, driver packages, DRM connector env |
+| **Interaction** | new `interaction.py`; normalized defaults per kind, validation (E140–E146, W140–W142), emitted as `interaction.json` plus compile defines |
+| **State** | new `state.py`; persistence/durability/connector/security, validation (E150–E157, W150–W152), emitted as `state.json` plus defines |
+| **Libraries** | new `libs.py` with all 28 libraries, levels L0–L3, capabilities, per-OS backends, `libs list/show`, `conform`, and `requires:` enforcement (E160–E162) |
+| **Kinds** | `mobile` added (12 total) with validation and `KIND_ID` define |
+| **ABI** | `library_component`, `available()`/`caps()`/`unsupported()`, exported `cx_available`/`cx_caps`, scaffolds carry level and platforms |
+| **Semantic** | capability map covers all libraries; event gates for gamepad/gesture/midi; biometric rules (E180–E186) |
+| **Assets** | manifest records license and bytes, computes a budget, emits NOTICE for Material |
+| **Images** | board defconfig, config fragments, DTB build and placement, board driver groups |
+| **CLI** | `--board`, `libs`, `conform`, `component --level/--kind library`, `preview --widget-size` |
 
-```bash
-# authorize acquisition of everything downloadable
-gen-desktop build desktop.yaml --download --out build
-
-# authorize selectively
-gen-desktop image desktop.yaml --download xorriso,mksquashfs,busybox --media iso
-
-# explicit source for one item
-gen-desktop build desktop.yaml --download fontgen=https://example.com/fontgen-linux-x86_64.tar.gz
-
-# a private tool index
-gen-desktop image desktop.yaml --download --download-from https://tools.example.com/cppux
-
-# inspect the environment
-gen-desktop doctor
-gen-desktop doctor --download
-```
-
-**Guarantees:** Python packages are verified (or installed) before parsing; the compiler driver is verified before emission; `fontgen` before font generation; packaging tools before packaging; ISO/USB/bootloader tools before image assembly. Every failure names the item, gives a package-manager hint, and shows the exact `--download` remedy. Exit code **10** is reserved for dependency failures.
+The dependency contract is unchanged and still absolute: **exit 10** with a named item, an install hint, and the exact `--download` remedy.
