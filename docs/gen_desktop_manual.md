@@ -1,133 +1,117 @@
+<!-- docs/gen_desktop_manual.md -->
 # gen-desktop 1.0 — Production Manual
 
-**The CPPUX compiler: definitions and scripts in; native components, packages, and bootable images out.**
+This manual is the authoritative guide to building devices with `gen-desktop`, the compiler front end for the CPPUX contract. It covers installation, the dependency contract, the definition language, both script backends, the native CPPUX build integration, packaging, bootable images, and operations. Language details live in [cxscript.md](cxscript.md); the native C++ library is documented in [cppux.md](cppux.md).
 
-This edition supersedes all earlier manuals. It adds the dependency contract, board files, interaction profiles, state and connectors, the complete system-library catalog, the plugin mandate, the asset pipeline, and the normative rules that govern every subsystem.
+## Contents
 
----
-
-## Table of Contents
-
-1. [Purpose and scope](#1)
-2. [Installation and verification](#2)
-3. [The dependency contract](#3)
-4. [Quick start](#4)
-5. [Command overview](#5)
-6. [`build` — complete option reference](#6)
-7. [Utility commands](#7)
-8. [`package` — delivery formats](#8)
-9. [`image` — bootable OS images](#9)
-10. [Build pipeline and exit codes](#10)
-11. [Output layout](#11)
-12. [The definition language](#12)
-13. [Board files](#13)
-14. [Interaction profiles](#14)
-15. [State, connectors, and durability](#15)
-16. [Component kinds](#16)
-17. [Script backends and the embedded VM](#17)
-18. [CXScript essentials](#18)
-19. [Imports and the asset pipeline](#19)
-20. [System libraries](#20)
-21. [The plugin mandate and component ABI](#21)
-22. [Graphics: canvas and draw](#22)
-23. [Real-time and audio](#23)
-24. [The AI plane](#24)
-25. [Context, consent, and biometrics](#25)
-26. [Toolchains and architectures](#26)
-27. [Font generation](#27)
-28. [Boot artifacts and deployment](#28)
-29. [Logs and troubleshooting](#29)
-30. [Diagnostic reference](#30)
-31. [Normative rules](#31)
-32. [Appendices](#32)
+1. [Purpose and scope](#1-purpose-and-scope)
+2. [Installation and verification](#2-installation-and-verification)
+3. [The dependency contract](#3-the-dependency-contract)
+4. [Quick start](#4-quick-start)
+5. [Command overview](#5-command-overview)
+6. [`build` — complete option reference](#6-build--complete-option-reference)
+7. [Utility commands](#7-utility-commands)
+8. [`package` — delivery formats](#8-package--delivery-formats)
+9. [`image` — bootable OS images](#9-image--bootable-os-images)
+10. [Build pipeline, output layout, exit codes](#10-build-pipeline-output-layout-exit-codes)
+11. [Boot artifacts and deployment](#11-boot-artifacts-and-deployment)
+12. [The definition language](#12-the-definition-language)
+13. [Component kinds](#13-component-kinds)
+14. [Board files](#14-board-files)
+15. [Interaction profiles](#15-interaction-profiles)
+16. [State, connectors, durability, security](#16-state-connectors-durability-security)
+17. [Context and biometrics](#17-context-and-biometrics)
+18. [Script backends and the embedded VM](#18-script-backends-and-the-embedded-vm)
+19. [Imports and the asset pipeline](#19-imports-and-the-asset-pipeline)
+20. [Native CPPUX build integration](#20-native-cppux-build-integration)
+21. [Reproducible and offline builds](#21-reproducible-and-offline-builds)
+22. [Logs and troubleshooting](#22-logs-and-troubleshooting)
 
 ---
 
-<a name="1"></a>
 ## 1. Purpose and scope
-
-`gen-desktop` (also installed as `cppux-build`) is a **Python compiler front end**. It reads a **definition** (YAML, `apiVersion: cppux/v1`), **CXScript** sources (`.cx` for desktops, `.ps` for applications, widgets, and services), optional **CXM markup**, and an optional **board file**, and produces a **native C++20 component** plus a self-contained, hash-manifested asset tree. From that build it produces **delivery packages** and **bootable OS images**.
 
 ### 1.1 What it does
 
-| Capability | Summary |
-|---|---|
-| Dual script backend | C++20 (`aot`), bytecode on a VM **embedded in the produced program** (`vm`), or both (`hybrid`) |
-| Twelve component kinds | desktop, kiosk, touch grid, embedded, signage, industrial HMI, greeter, dashboard, e-ink, widget, AI desktop, mobile |
-| Seven architectures | x86_64, i686, aarch64, armv7, riscv64, ppc64le, s390x |
-| Board tailoring | SoC, GPU, panel, touch, modem, audio, sensors, power, kernel, drivers |
-| Interaction profiles | pointer, keypad, touch, gamepad, voice, MIDI; focus ring and target sizing |
-| State models | local, server-authoritative, hybrid; connectors with offline queues and conflict policy |
-| Twenty-eight system libraries | every one a plugin with an identical cross-platform API |
-| Standard component ABI | abstract C++ template family plus a stable C ABI, generated both directions |
-| Fourteen package formats | native, distro, sandboxed, OS installers, container |
-| Bootable images | kernel, initramfs, drivers, session, bootloader, hybrid UEFI+legacy ISO, direct USB |
-| Dependency gating | missing tools or components are fatal unless `--download` authorizes acquisition |
+`gen-desktop` turns a declarative device definition (YAML, `apiVersion: cppux/v1`) plus CXScript sources into a native deliverable:
+
+- validates the definition against a JSON Schema and cross-field semantic rules;
+- compiles each script **ahead of time to C++20** (`aot`), to **bytecode executed by a VM embedded inside the produced program** (`vm`), or a **hybrid** of both;
+- resolves every `import` (system libraries, native plugins, URL bundles, Material icons, images, sounds, application scripts) and materializes assets with a SHA-256 manifest;
+- emits a rebuildable CMake project, compiles and links it with a selected toolchain (7 architectures, 3 OS families);
+- optionally builds the **native CPPUX library from a source checkout** and links it (and its VM canvas plugin) into the application;
+- produces 14 package formats and bootable Linux OS images (kernel, drivers, initramfs, session, bootloader, ISO/USB).
 
 ### 1.2 What it does not do
 
-It does **not** implement the CPPUX runtime. `libcppux` (and `libcppux-vm` for VM modes) must be present at build time and on the target. It does not fetch the runtime automatically; it reports precisely what is missing.
+- It does not discover anything at runtime. Every tool, asset, and capability is declared, verified, and baked at build time.
+- It does not silently skip missing dependencies. Missing tools are **fatal** (exit code 10) unless `--download` explicitly authorizes acquisition.
+- It does not ship the concrete `libcppux` runtime headers or the production VM (`cppux/vm/vm.hpp`). Generated code targets those documented contracts; the bundled native library (`cppux-package/cppux/`) can be built and linked with `--cppux-source`. See the status table in [README.md](README.md).
 
----
+### 1.3 Design rules (enforced)
 
-<a name="2"></a>
+1. Paint handlers are pure — no I/O, no network, no allocation.
+2. Missing dependencies are fatal; `--download` is the authorization to acquire them.
+3. Every library is a plugin; there is no privileged code path.
+4. Unsupported operations return a typed failure — never a silent no-op.
+5. Generated `app.cpp` and the application header never change per operating system; platform behavior is selected through compile flags.
+6. Nothing is discovered at runtime; every asset and capability is declared and baked.
+
 ## 2. Installation and verification
 
 ### 2.1 Requirements
 
 | Requirement | Minimum | Notes |
 |---|---|---|
-| Python | 3.11 | the compiler |
-| PyYAML | 6.0 | definition parsing |
-| jsonschema | 4.0 | schema validation |
-| C++ compiler | GCC 12 / Clang 16 / MSVC 19.30 | C++20; coroutines required for `await` |
-| CMake | 3.16 | emitted project files |
-| CPPUX runtime | 1.0 | `libcppux`, headers; `libcppux-vm` for `vm`/`hybrid` |
-| `fontgen` | any | only when `fonts.fontgen` is present |
+| Python | 3.11 | Compiler front end (`requires-python >= 3.11`). |
+| PyYAML | 6.0 | Definition parsing. |
+| jsonschema | 4.0 | Draft 2020-12 schema validation. |
+| C++ compiler | GCC 12 / Clang 16 / MSVC 19.30 | Generated code is C++20 (coroutines for `await`). The bundled native library itself builds as C++17; its adapter test uses C++20. |
+| CMake | 3.16 | Emitted project files; required for `--cppux-source`. |
+| CPPUX runtime | contract 1.0 | `libcppux` (+ `libcppux-vm` for VM modes) at the include/link paths you supply, or the bundled native tree via `--cppux-source`. |
+
+Stage-specific tools (packaging, image assembly, `fontgen`) are required only by the stages that use them; `doctor` reports exactly what is present.
 
 ### 2.2 Install
 
-```bash
-pip install gen-desktop
-pip install -e ./gen-desktop      # from source
+```sh
+cd cppux-package/gen-desktop
+python -m pip install -e .
+gen-desktop --version        # gen-desktop 1.0.0
 ```
 
-Two console scripts are installed: `gen-desktop` and `cppux-build`. They are identical.
+Both `gen-desktop` and `cppux-build` are installed as console scripts pointing at `cppux_build.cli:main`.
 
 ### 2.3 Verify
 
-```bash
-gen-desktop --version
-gen-desktop --help
+```sh
 gen-desktop doctor
-gen-desktop libs list
 ```
-
-`doctor` reports every registered tool and Python package:
 
 ```
 host: linux/x86_64   download: disabled
   OK   g++                  /usr/bin/g++
   OK   cmake                /usr/bin/cmake
   MISS fontgen              cppux-fontgen
-  MISS xorriso              xorriso
   OK   py:yaml
   OK   py:jsonschema
 ```
 
-`doctor --download` additionally reports what could be fetched.
+`doctor` probes every registered tool for the host platform (optional tools show `opt`), plus the two Python packages. It never downloads anything.
 
----
+Run the compiler's regression suite after installation:
 
-<a name="3"></a>
+```sh
+python -m unittest discover -s tests -v
+```
+
 ## 3. The dependency contract
 
-**Rule:** every external tool, library, and component is verified before the stage that needs it. Missing items are **fatal**. The program never silently skips a stage or emits a partial artifact.
-
-### 3.1 The failure
+Every external tool is verified **before** the stage that needs it. If something is missing, the build stops with an actionable diagnostic and exit code **10**:
 
 ```
-$ gen-desktop build device.yaml --out build
+$ gen-desktop build --input device.yaml --out build
 error E920: missing required dependencies for C++ compilation:
   - g++                  install: g++   |   or: --download g++
 re-run with --download to fetch automatically, or install the items above.
@@ -135,1427 +119,528 @@ $ echo $?
 10
 ```
 
-### 3.2 Authorizing acquisition
+### 3.1 Authorizing acquisition
+
+`--download` accepts three forms:
 
 | Form | Meaning |
 |---|---|
-| *(omitted)* | downloads disabled; missing items are fatal |
-| `--download` | allow every downloadable item |
-| `--download a,b,c` | allow only the named items |
-| `--download name=URL` | allow `name` and fetch from an explicit URL |
-| `--download-from BASE` | fetch `BASE/tools.json`, an index of `{name: {url, sha256}}` |
-| `--download-dir DIR` | tool cache root (default `~/.cache/cppux/tools`) |
-| `--download-timeout N` | per-request timeout in seconds (default 60) |
-| `--allow-insecure` | permit `http://` sources (otherwise E431) |
-| `--no-verify` | skip checksum verification (warned) |
+| `--download` | Everything downloadable that the build requires. |
+| `--download xorriso,mksquashfs` | Only the named items. |
+| `--download fontgen=https://example.com/fontgen.tar.gz` | A named item from an explicit archive URL. |
 
-Downloads land in `<download-dir>/bin`, are verified against a pinned or index-supplied SHA-256, made executable, and recorded in `<name>.json` with URL, hash, and path.
+Related options: `--download-from URL` (a tool repository serving `tools.json` with `url`/`sha256` per tool), `--download-dir DIR` (cache root; default `~/.cache/cppux/tools`), `--download-timeout S` (default 60), `--allow-insecure` (permit `http://`), `--no-verify` (explicitly skip checksum verification — discouraged).
 
-### 3.3 Python packages
+Acquisition rules (implemented in `deps.py`):
 
-PyYAML and jsonschema are checked **before parsing**. With `--download` they are pip-installed; otherwise **E921** gives the exact `pip install` line.
+- Downloads stream with a **512 MB cap** per tool.
+- A **trusted SHA-256 is required by default**: from the tool registry, the `tools.json` index, or `--no-verify` as an explicit opt-out (`E430` otherwise).
+- Archives are inspected traversal-safely; only a **regular file named like the expected executable** is extracted into `<cache>/bin`, made executable, and recorded in `<cache>/<name>.json` with URL, digest, and path.
+- `http://` URLs require `--allow-insecure` (`E431`).
 
-### 3.4 Components
+### 3.2 Python packages
 
-A `lib:` import not found in the declared plugin paths raises **E401**. If `--download name=URL` supplies a source, the import is promoted to a verified URL acquisition (§19.3). Without a source, **E925** states what to supply.
+If `yaml` or `jsonschema` is missing, the CLI fails with `E921` before any work — unless `--download` (or `--download python`) authorizes `pip install PyYAML>=6.0 jsonschema>=4.0` into the current interpreter.
 
-### 3.5 Registered tools
+### 3.3 Registered tools
 
-| Group | Tools |
-|---|---|
-| Toolchain | `g++`, `clang++`, `cl`, `cmake`, `pkg-config`, `make` |
-| Components | `fontgen` |
-| Packaging | `dpkg-deb`, `rpmbuild`, `appimagetool`, `flatpak-builder`, `snapcraft`, `makensis`, `wix`, `hdiutil`, `pkgbuild`, `podman` |
-| OS image | `xorriso`, `mksquashfs`, `grub-mkimage`, `grub-mkstandalone`, `isohybrid`*, `mkfs.vfat`, `mmd`, `mcopy`, `cpio`, `gzip`, `busybox`, `dracut`*, `dd`, `cage`* |
+The registry (`deps.REG`) covers: `g++`, `clang++`, `cl`, `cmake`, `pkg-config`, `make`, `fontgen`, `dpkg-deb`, `rpmbuild`, `appimagetool`, `flatpak-builder`, `snapcraft`, `makensis`, `wix`, `hdiutil`, `pkgbuild`, `podman`, `xorriso`, `mksquashfs`, `grub-mkimage`, `grub-mkstandalone`, `isohybrid` (optional), `mkfs.vfat`, `mmd`, `mcopy`, `cpio`, `gzip`, `busybox`, `dracut` (optional), `dd`, `cage` (optional), `dtc` (optional). Each entry carries per-platform install hints (apt/dnf/brew/choco) and, where available, a pinned download URL template.
 
-\* optional: used when present, never fatal when absent.
-
----
-
-<a name="4"></a>
 ## 4. Quick start
 
+**`device.yaml`**
+
 ```yaml
-# device.yaml
 apiVersion: cppux/v1
 kind: full_desktop
-metadata: { name: my_desktop, version: 1.0.0 }
-scripts: [main.cx]
-target: { platform: linux, render: wayland, role: shell }
-interaction: { pointer: true, keyboard: true, focus_ring: standard, target_min: 44px }
-tokens: { color: { primary: "#0078D4", surface: "#F5F5F5" } }
+
+metadata:
+  name: hello
+  version: 1.0.0
+
+scripts:
+  - main.cx
+
+target:
+  platform: linux
+  render: wayland
+  role: shell
+
+tokens:
+  color:
+    primary: "#0078D4"
+    surface: "#F5F5F5"
+
 shell:
-  taskbar: { position: bottom, height: 48px,
-             items: [{type: app_launcher}, {type: taskbar_buttons}, {type: clock}] }
+  taskbar:
+    position: bottom
+    height: 48px
+    items:
+      - type: app_launcher
+      - type: taskbar_buttons
+      - type: clock
 ```
 
+**`main.cx`**
+
 ```python
-# main.cx
 from "lib::ui" import ui
 from "material:rounded" import icons:
     sizes = [16, 24, 32]
+
 on boot:
     ui.toast("Desktop ready", icon=icons.check)
 ```
 
-```bash
+Validate, build, inspect:
+
+```sh
 gen-desktop lint device.yaml --strict
-gen-desktop build device.yaml --out build --verbose
+gen-desktop build --input device.yaml --out build --verbose
+gen-desktop preview device.yaml build/preview.png --at 12:00
 ```
 
-On success the binary path is printed and logged. On failure the exit code identifies the stage (§10.2) and `build/cppux.log` holds the full child output.
+> Status: `preview` currently reports the planned headless render (with `--at`, `--state`, `--widget-size`) rather than executing it; see [README.md](README.md).
 
----
+The build prints the binary path on success and writes `gen-desktop.log` (override with `--log`).
 
-<a name="5"></a>
 ## 5. Command overview
 
 | Command | Purpose |
 |---|---|
-| `build` | full pipeline to a native component |
-| `fetch` | prefetch URL imports for offline builds |
-| `lint` | validate only; CI gate |
-| `schema` | emit the JSON Schema for editor integration |
-| `migrate` | upgrade an older definition to `cppux/v1` |
-| `preview` | headless render to an image |
-| `dis` | disassemble a `.cxb` bytecode file |
-| `bytecode` | compile one script to `.cxb` |
-| `package` | produce delivery packages |
-| `image` | produce a bootable OS image |
-| `component` | scaffold a C++ component from the abstract template |
-| `plugin` | scaffold a plugin project |
-| `repo` | manage package repositories |
-| `icons` | list or add icon assets |
-| `libs` | list system libraries, APIs, and backend status |
-| `conform` | run the library conformance suite |
-| `doctor` | probe the environment |
+| `build --input FILE` | Full pipeline to a native component/application. |
+| `lint FILE` | Validate only (schema + semantics + script analysis); CI gate. |
+| `fetch FILE` | Prefetch URL imports into the cache and lockfile for offline builds. |
+| `preview FILE OUT.png` | Headless render plan; `--at`, `--state`, `--widget-size`. |
+| `schema` | Print the JSON Schema (Draft 2020-12) for editor integration. |
+| `migrate FILE` | Upgrade an older definition in place to `cppux/v1`. |
+| `bytecode SCRIPT -o OUT.cxb` | Compile one script to a `.cxb` container (`--strip` removes names/debug). |
+| `dis FILE.cxb` | Disassemble bytecode. |
+| `component NAME` | Scaffold a producer from the abstract C++ template (`--kind`, `--level`, `--from-import`). |
+| `plugin new NAME` | Scaffold a plugin project into `./scaffold`. |
+| `package FILE --format F` | Produce delivery packages (repeat `--format`). |
+| `image FILE` | Produce a bootable OS image. |
+| `repo add/list/verify [URL]` | Manage `cppux-repos.json` package repositories. |
+| `icons list/add [NAME]` | Inspect the built-in fallback icon set / import guidance. |
+| `libs list/show [NAME]` | Inspect the 28-system-library catalog. |
+| `conform [--target P] [--lib N]` | Catalog conformance check (metadata level). |
+| `doctor` | Probe the build environment. |
 
-Global: `--version`, `--help`.
+Global: `--version`, `--help`. Most commands accept the `--download` family. Default log file: `gen-desktop.log` in the working directory.
 
----
-
-<a name="6"></a>
 ## 6. `build` — complete option reference
-
-```
-gen-desktop build --input FILE [options]
-```
 
 ### 6.1 Input and validation
 
-| Option | Value | Default | Meaning |
-|---|---|---|---|
-| `--input` | path | — | definition file (**required**) |
-| `--app` | path | — | CXM markup merged into the component |
-| `--board` | path | — | board file (§13); merges into `board:` |
-| `--profile` | name | — | apply a named profile |
-| `--strict` | flag | off | warnings become errors |
-| `--report` | `text` \| `json` | `text` | diagnostic format |
+| Option | Default | Meaning |
+|---|---|---|
+| `--input FILE` | required | The device definition. |
+| `--board FILE` | — | Board file merged over the definition (§14). |
+| `--profile NAME` | — | Named profile from `profiles:` merged last. |
+| `--strict` | off | Warnings become failures. |
+| `--app` | — | Accepted; reserved (not yet wired). |
 
 ### 6.2 Target and backend
 
-| Option | Value | Default | Meaning |
-|---|---|---|---|
-| `--target` | `auto/linux/windows/macos` | host | target OS |
-| `--arch` | §26.2 | `x86_64` or board value | target CPU |
-| `--triple` | string | derived | explicit target triple |
-| `--role` | `application/shell/appliance` | `application` | who owns the screen |
-| `--render` | §16.3 | `auto` | device backend |
-| `--controls` | `painted/native/hybrid` | per-OS | native peer policy |
-| `--gpu` | `none/gl/vulkan` | `none` or board value | effects pipeline |
-| `--host` | `qt/gtk/native` | `native` | host toolkit for boot artifacts |
-| `--qpa` | `xcb/wayland/eglfs/linuxfb/offscreen` | — | Qt platform plugin |
+| Option | Values | Meaning |
+|---|---|---|
+| `--target` | `auto linux windows macos` | Overrides `target.platform`; `auto` = host. |
+| `--arch` | `x86_64 i686 aarch64 armv7 riscv64 ppc64le s390x` | Overrides `target.arch`. |
+| `--triple` | e.g. `aarch64-linux-gnu` | Explicit target triple (else derived per arch/platform). |
+| `--role` | `application shell appliance` | `shell` is Linux-only (`E210`). |
+| `--render` | `auto x11 wayland win32 cocoa qt gtk drm headless remote eink` | Selects render backend and link libraries. |
+| `--controls` | `painted native hybrid` | Control rendering strategy → `CPPUX_CONTROLS`. |
+| `--gpu` | `none gl vulkan` | GPU acceleration → `CPPUX_GPU` + link libs. |
+| `--host` | `qt gtk native` (default `native`) | Host integration for boot environment (`QT_QPA_PLATFORM`, `GDK_BACKEND`). |
+| `--qpa` | e.g. `eglfs`, `linuxfb` | Qt platform plugin; affects systemd unit (§11). |
 
 ### 6.3 Script backend and VM
 
-| Option | Value | Default | Meaning |
-|---|---|---|---|
-| `--script-mode` | `aot/vm/hybrid` | `aot` | lowering backend |
-| `--vm-heap-mb` | int | 16 | heap ceiling per instance |
-| `--vm-fuel` | int | 2000000 | opcode budget per handler; 0 unlimited |
-| `--vm-stack-depth` | int | 256 | maximum call depth |
-| `--vm-sandbox` | `strict/standard/off` | `standard` | capability surface |
-| `--vm-allow-source` | flag | off | embed the runtime source parser |
-| `--vm-allow-dynamic-import` | flag | off | permit runtime DLL import (capability-gated) |
-| `--vm-hot-reload` | flag | off | watch and reload VM scripts |
-| `--vm-trace` | flag | off | instruction tracing |
-| `--vm-jit` | `off/baseline` | `off` | baseline JIT hook |
-| `--strip-bytecode` | flag | off | drop debug and name tables |
+| Option | Default | Meaning |
+|---|---|---|
+| `--script-mode` | `aot` | `aot`, `vm`, or `hybrid`. |
+| `--vm-heap-mb` | 16 | VM heap budget. |
+| `--vm-fuel` | 2000000 | Instruction budget per activation. |
+| `--vm-stack-depth` | 256 | Call-stack limit. |
+| `--vm-sandbox` | `standard` | `strict`, `standard`, `off`. |
+| `--vm-allow-source` | off | Permit source loading; requires a sandbox (`E331`). |
+| `--vm-allow-dynamic-import` | off | Requires the `dynamic_import` capability (`E332`). |
+| `--vm-hot-reload` | off | Hot reload; warned on appliances (`W330`). |
+| `--vm-trace` | off | Instruction tracing. |
+| `--vm-jit` | `off` | `off` or `baseline`. |
+| `--strip-bytecode` | off | Strip names/debug from embedded bytecode. |
 
-### 6.4 Toolchain
+Definition-level `vm:` values override CLI values in the emitted `vm_config.json`/`vm_boot.cpp`; per-script `mode`, `sandbox`, `fuel` override both (§18).
 
-| Option | Value | Default | Meaning |
-|---|---|---|---|
-| `--compiler` | binary | `g++` | `g++`, `clang++`, `cl`, `clang-cl`, or a cross driver |
-| `--linker` | binary | driver | linker override |
-| `--std` | string | `c++20` | language standard |
-| `--opt` | `O0/O1/O2/O3/Os` | `O2` | optimization |
-| `--lto` | flag | off | link-time optimization |
-| `--sanitize` | name (repeatable) | — | `-fsanitize=...` |
-| `--toolchain` | path | — | CMake toolchain file |
-| `--sysroot` | path | — | cross sysroot |
-| `--include-path` | dir (repeatable) | — | header search (**additive**) |
-| `--lib-path` | dir (repeatable) | — | library search (**additive**) |
-| `--jobs` | int | cores | parallelism hint |
+### 6.4 Native CPPUX
 
-### 6.5 Output
+| Option | Meaning |
+|---|---|
+| `--cppux-source DIR` | Build the native CPPUX library from this CMake source tree and link it (§20). Tree must contain `CMakeLists.txt` and `include/cppux.h` (`E604`). |
+| `--build-cppux-plugin` | Also build `cppux_vm_plugin` from that tree; requires `--cppux-source` and VM/hybrid mode. |
+| `--cppux-vm-plugin LIBRARY` | Link an existing plugin shared/import library; requires VM/hybrid mode; file must exist. |
 
-| Option | Value | Default | Meaning |
-|---|---|---|---|
-| `--out` | dir | `./build` | output root |
-| `--bin-dir` | dir | `<out>/bin` | binary directory |
-| `--resources-dir` | dir | `<out>/resources` | asset directory |
-| `--plugins-dir` | dir | `<out>/bin/plugins` | plugin directory |
-| `--runtime-root` | path | `@exe/resources` | baked runtime resource root |
-| `--asset-mode` | `copy/move` | `copy` | materialization behavior |
-| `--app-mode` | `inprocess/module` | `inprocess` | use `module` for third-party isolation |
+### 6.5 Toolchain
 
-### 6.6 Paths, downloads, offline
+| Option | Default | Meaning |
+|---|---|---|
+| `--compiler` | `g++` (or `build.compiler`) | Driver; `cl`/`clang-cl` select MSVC-style flags. |
+| `--std` | `c++20` | Language standard. |
+| `--opt` | `O2` | Optimization (`O0`…`O3`, `Os`, MSVC `/O2`…). |
+| `--lto` | off | Link-time optimization. |
+| `--sanitize` | — | Repeatable: `address`, `undefined`, … |
+| `--toolchain FILE` | — | CMake toolchain file (cross builds). |
+| `--sysroot DIR` | — | Cross sysroot. |
+| `--include-path DIR` | — | Repeatable extra include dirs. |
+| `--lib-path DIR` | — | Repeatable extra library dirs. |
+| `--jobs N` | 0 | Parallelism for the native CPPUX build (not direct compilation). |
+| `--linker` | — | Accepted; reserved. |
 
-| Option | Value | Default | Meaning |
-|---|---|---|---|
-| `--plugin-path` | dir (repeatable) | — | binary import search (replaces config) |
-| `--asset-path` | dir (repeatable) | — | image and wav search (replaces config) |
-| `--cache-dir` | dir | `~/.cache/cppux` | download and Material cache |
-| `--offline` | flag | off | no network; cache only |
-| `--max-download` | size | `64M` | per-download cap |
-| `--lockfile` | path | `cppux.lock.json` | reproducibility lock |
-| `--download*` | §3.2 | disabled | dependency acquisition |
+Cross-compilation is detected automatically when arch/platform differ from the host or a sysroot/toolchain is given; the driver switches to `<triple>-g++` if present, else `clang++ --target=<triple>`. Per-arch CPU flags are applied (e.g. `-march=x86-64-v2`, `-march=armv8-a`, `-mcpu=power8`, `-march=z13`) unless the board supplies `cpu_flags`.
+
+### 6.6 Output, paths, downloads
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--out DIR` | `./build` | Build root. |
+| `--bin-dir DIR` | `<out>/bin` | Binary directory. |
+| `--plugin-path DIR` | — | Repeatable; plugin search path (else `paths.plugins`). |
+| `--cache-dir DIR` | `~/.cache/cppux` | Asset/download cache. |
+| `--offline` | off | Use only cached acquisitions (`E432` on miss). |
+| `--max-download SIZE` | `64M` | Per-asset download cap (`K`/`M` suffixes). |
+| `--lockfile FILE` | `cppux.lock.json` | Acquisition lockfile. |
+| `--asset-mode` | `copy` | `copy` or `move` assets into the output. |
+| `--resources-dir`, `--plugins-dir`, `--runtime-root`, `--asset-path`, `--app-mode` | — | Accepted; reserved / not fully wired. |
 
 ### 6.7 Icons and fonts
 
-| Option | Value | Default | Meaning |
-|---|---|---|---|
-| `--icon-style` | `filled/outlined/rounded/sharp` | `filled` | Material style |
-| `--icon-fill` | `#RRGGBB` | tintable | bake a fixed fill (BGRA) instead of A8 |
-| `--icon-sizes` | list | `16,24,32` | raster sizes (DPI buckets) |
-| `--material-offline` | flag | off | cache and vendored icons only |
-| `--material-tag` | tag | pinned | icon set release |
-| `--font-system` | `ttf/bitmap/native/builtin` | auto | runtime font source |
-| `--fontgen` | binary | `fontgen` | bitmap font generator |
+| Option | Meaning |
+|---|---|
+| `--icon-style` | `filled outlined rounded sharp` (else the `material:` suffix). |
+| `--icon-sizes` | Comma list, e.g. `16,24,32` (else import `sizes`, else board-derived defaults). |
+| `--icon-fill` | Hex tint; additionally emits BGRA atlases beside the A8 atlases. |
+| `--material-offline` | Never fetch; use cache or the 12-icon built-in fallback set. |
+| `--material-tag` | Pin a different Material release tag (default `v1.0.0`). |
+| `--font-system`, `--fontgen` | Accepted; font generation is driven by `fonts.fontgen` in the definition and the registered `fontgen` tool. |
 
 ### 6.8 Widget placement
 
-| Option | Value | Meaning |
-|---|---|---|
-| `--widget-layer` | `desktop/normal/overlay` | overrides `widget.layer` |
-| `--widget-anchor` | anchor name | overrides `widget.anchor` |
-| `--widget-size` | `WxH` | overrides `widget.size` |
-| `--widget-instance` | name | instance key for persistence |
+`--widget-layer {desktop,normal,overlay}`, `--widget-anchor ANCHOR`, `--widget-size WxH` override the `widget:` block. `--widget-instance` is accepted but reserved.
 
 ### 6.9 Boot and diagnostics
 
-| Option | Value | Default | Meaning |
-|---|---|---|---|
-| `--boot` | `autostart/systemd/kiosk/boot2qt/none` | `none` | deployment artifact |
-| `--restart` | `on-failure/always/no` | `on-failure` | systemd restart policy |
-| `--verbose` | flag | off | echo child output to stderr |
-| `--log` | path | `<out>/cppux.log` | log file |
+`--boot {autostart,systemd,kiosk,boot2qt,none}` (default `none`), `--restart {on-failure,always,no}` (default `on-failure`), `--verbose`, `--report {text,json}`, `--log FILE`.
 
 ### 6.10 Precedence
 
-**CLI > board file > configuration > defaults.** `--include-path` and `--lib-path` are additive; `--plugin-path` and `--asset-path` replace. A board file supplies arch, CPU flags, GPU API, and display geometry unless explicitly overridden.
+CLI > profile > board > `extends` chain > the definition itself > built-in defaults. Tokens (`$section.key`) resolve after merging. Path resolution: CLI > config > defaults; relative paths resolve against the definition's directory; only a **leading** `~` expands to the home directory.
 
----
-
-<a name="7"></a>
 ## 7. Utility commands
 
-### 7.1 `fetch`
+- **`fetch FILE`** — parses the definition's `scripts:` and prefetches every `url` import into the cache, writing `cppux.lock.json`. (Application scripts under `applications:` are acquired during `build`, not `fetch`.)
+- **`lint FILE`** — schema + semantic validation + full script analysis with the same gates as `build`; `--report json` emits machine-readable diagnostics; exit 1 on errors (or warnings with `--strict`).
+- **`schema`** — prints the JSON Schema; wire it into editors for completion/validation.
+- **`migrate FILE`** — rewrites in place: sets `apiVersion: cppux/v1`, infers `kind` from legacy keys (`kiosk`, `grid`, `embedded`, else `full_desktop`), renames `targets`→`target`, `desktop_shell`→`shell`.
+- **`bytecode SCRIPT -o OUT`** — standalone compilation. The script is analyzed as an *application* in VM mode with **no capabilities granted**, so capability-gated calls are rejected here by design.
+- **`dis FILE`** — human-readable dump: constants, functions (arity/locals/upvals/async), decoded instructions, event registrations.
+- **`component NAME`** — scaffolds `<out>/<name>/` with `<name>.cpp` (abstract C++ template), `<name>.cxmanifest`, and a CMake project. `--kind {plugin,service,widget,source,library}`, `--level {L0..L3}` (default L3), `--from-import FILE` derives method signatures from a script's import declaration. See [plugin_build.md](plugin_build.md).
+- **`libs list` / `libs show NAME`** — the system-library catalog with levels, capabilities, function counts, platforms, per-OS backends, and async markers. See [system_lib.md](system_lib.md).
+- **`conform --target linux [--lib NAME]`** — verifies catalog invariants (L0 platform coverage, backend presence, async/API consistency) and prints the ten-test conformance matrix. Runtime conformance must be run on the target separately.
+- **`repo add URL` / `repo list`** — maintains `cppux-repos.json` (entries pinned). `repo verify` reports intent; signature/reachability verification is not automated yet.
+- **`icons list`** — prints the built-in fallback icon names: `wifi apps search check warning refresh clock calendar phone battery signal mic`. `icons add NAME` prints import guidance (place SVGs under `assets/`).
 
-```bash
-gen-desktop fetch device.yaml [--cache-dir DIR] [--offline] [--lockfile FILE] [--download...]
-```
-
-Parses every script, collects URL imports, populates the cache and lockfile. A later `build --offline` needs no network.
-
-### 7.2 `lint`
-
-```bash
-gen-desktop lint device.yaml [--strict] [--report text|json]
-```
-
-Schema and semantic validation only. Exit 0 or 1.
-
-### 7.3 `schema`
-
-```bash
-gen-desktop schema > cppux-v1.schema.json
-```
-
-JSON Schema (2020-12) for editor completion and inline errors.
-
-### 7.4 `migrate`
-
-```bash
-gen-desktop migrate old_desktop.yml
-```
-
-Inserts `apiVersion`, infers `kind`, renames `targets` to `target` and `desktop_shell` to `shell`.
-
-### 7.5 `preview`
-
-```bash
-gen-desktop preview device.yaml out.png [--at ISO8601] [--state NAME] [--offline] [--widget-size WxH]
-```
-
-Headless render. `--at` freezes time for deterministic golden images; `--state` selects a declared variant.
-
-### 7.6 `dis` and `bytecode`
-
-```bash
-gen-desktop dis module.cxb
-gen-desktop bytecode apps/notes.ps -o notes.cxb [--strip]
-```
-
-### 7.7 `component`
-
-```bash
-gen-desktop component netinfo --kind service --from-import lib:cppux-netinfo --out ./scaffold
-```
-
-Scaffolds a C++ component from the abstract template (§21). Kinds: `plugin`, `service`, `widget`, `source`. `--from-import` accepts a file or the declaration text; signatures become the method table.
-
-### 7.8 `libs` and `conform`
-
-```bash
-gen-desktop libs list                     # all 28 libraries, level, capability, backend
-gen-desktop libs show telephony           # full API and platform matrix
-gen-desktop conform --target linux        # run the conformance suite (§21.6)
-gen-desktop conform --lib net --target windows
-```
-
-### 7.9 `plugin`, `repo`, `icons`, `doctor`
-
-```bash
-gen-desktop plugin new myplugin
-gen-desktop repo add https://apps.example.com/repo
-gen-desktop repo list | verify
-gen-desktop icons list | add brand.svg
-gen-desktop doctor [--download]
-```
-
----
-
-<a name="8"></a>
 ## 8. `package` — delivery formats
 
-```bash
-gen-desktop package device.yaml --format deb --format appimage --arch x86_64 \
-    --maintainer "You <you@example.com>" --out build
+```sh
+gen-desktop package device.yaml --format deb --format appimage --out build
 ```
 
-Requires a completed build (`build/bin` must exist, else **E900**). `--format` repeats; each format's tools are gated.
+Requires a prior successful `build` into the same `--out` (`E900` otherwise). Default format when none is given: `cxpkg`. Fourteen formats:
 
-| Format | Output | Required tool | Notes |
-|---|---|---|---|
-| `cxpkg` | `.cxpkg` | — | bin + resources + manifest |
-| `tar` | `.tar.gz` | — | includes `deploy/` when present |
-| `zip` | `.zip` | — | portable archive |
-| `deb` | `.deb` | `dpkg-deb` | control, `/usr/bin`, `/usr/share/<name>`, unit |
-| `rpm` | `.spec` + build | `rpmbuild` | spec generated then built |
-| `appimage` | `.AppImage` | `appimagetool` | AppDir, AppRun, `.desktop` |
-| `flatpak` | manifest + build | `flatpak-builder` | Wayland/X11/OpenGL portals |
-| `snap` | `snapcraft.yaml` + build | `snapcraft` | strict confinement, plugs |
-| `nsis` | `-setup.exe` | `makensis` | install dir, shortcut, uninstaller |
-| `msi` | `.wxs` + build | `wix` | WiX product |
-| `macapp` | `.app` | — | Info.plist, MacOS, Resources |
-| `dmg` | `.dmg` | `hdiutil` | wraps the `.app` |
-| `pkg` | `.pkg` | `pkgbuild` | installs to `/Applications` |
-| `oci` | container image | `podman` | Dockerfile + build |
+| Format | Tool required | Artifact |
+|---|---|---|
+| `cxpkg` | — | `<name>-<ver>.cxpkg` — zip of `bin/` + `resources/` + `cxmanifest.json` (name, version, kind, abi 1, board id). |
+| `tar` | — | `<name>-<ver>-<arch>.tar.gz` incl. `deploy/` when present. |
+| `zip` | — | `<name>-<ver>-<arch>.zip`. |
+| `deb` | `dpkg-deb` | `<name>_<ver>_<debarch>.deb`; installs `/usr/bin/<name>`, `/usr/share/<name>/`, optional systemd unit; depends `libfreetype6, libfontconfig1`. |
+| `rpm` | `rpmbuild` | Generates and builds `<name>.spec` (binary RPM lands in rpmbuild's output tree). |
+| `appimage` | `appimagetool` | AppDir with `.desktop` + `AppRun` → `<name>-<ver>-<arch>.AppImage`. |
+| `flatpak` | `flatpak-builder` | Manifest `org.cppux.<name>` (override via `package.app_id`), freedesktop 23.08 runtime, Wayland/X11/DRI sockets. |
+| `snap` | `snapcraft` | `snapcraft.yaml`, strict confinement, core22. |
+| `nsis` | `makensis` | `<name>.nsi` → `<name>-<ver>-setup.exe` with uninstaller and Start-Menu shortcut. |
+| `msi` | `wix` | `<name>.wxs` → `<name>-<ver>.msi`. |
+| `macapp` | — | `<name>.app` bundle with `Info.plist` (`org.cppux.<name>`, high-resolution capable). |
+| `dmg` | `hdiutil` | Compressed UDZO disk image containing the `.app`. |
+| `pkg` | `pkgbuild` | Installer package targeting `/Applications/<name>.app`. |
+| `oci` | `podman` | Container image `<name>:<ver>` from a generated Debian-slim Dockerfile. |
 
-Other options: `--out`, `--arch`, `--maintainer`, `--sign`, `--repo`, plus the `--download` family. Distro architecture names are mapped automatically (`x86_64` to `amd64`, `aarch64` to `arm64`, `armv7` to `armhf`, and so on).
+Architecture mapping for distro packages: `x86_64→amd64`, `i686→i386`, `aarch64→arm64`, `armv7→armhf`, `ppc64le→ppc64el`, etc. `--maintainer` sets the deb maintainer. `--sign`/`--repo` are accepted; signing/publishing is on the roadmap. Tool failures raise `E902`–`E90B` with exit code 8.
 
----
-
-<a name="9"></a>
 ## 9. `image` — bootable OS images
 
-```bash
-gen-desktop image device.yaml --board boards/counter-rk3588.yaml \
-    --boot-mode both --media iso --image-mode appliance --out out/iso
+```sh
+gen-desktop image device.yaml --boot-mode both --media iso --image-mode appliance --out build
 ```
 
-### 9.1 Options
+Requires a prior build (`E900`) and `target.platform: linux` (`E914`). Options: `--boot-mode {uefi,legacy,both}`, `--media {iso,usb}`, `--image-mode {live,installer,appliance}`, `--bootloader {grub,systemd-boot,limine}`, `--kernel-source DIR`, `--kernel-config FILE`, `--kernel-package NAME`, `--usb-device DEV`, `--arch`, `--jobs`. CLI overrides the definition's `image:` block; defaults are `both / iso / live / grub`.
 
-| Option | Value | Default | Meaning |
-|---|---|---|---|
-| `--board` | path | — | board file; supplies kernel, DTB, drivers |
-| `--boot-mode` | `uefi/legacy/both` | `both` | firmware support |
-| `--media` | `iso/usb` | `iso` | output medium |
-| `--image-mode` | `live/installer/appliance` | `live` | boot behavior |
-| `--bootloader` | `grub/systemd-boot/limine` | `grub` | bootloader |
-| `--kernel-source` | path | board value | build kernel from source |
-| `--kernel-config` | path | defconfig | kernel `.config` |
-| `--kernel-package` | name | `linux-image-amd64` | distro kernel instead |
-| `--usb-device` | `/dev/sdX` | — | write directly (destructive) |
-| `--jobs` | int | 4 | kernel build parallelism |
-| `--arch`, `--out`, `--verbose`, `--download...` | | | as elsewhere |
+Pipeline (each stage gated on its tools):
 
-### 9.2 Pipeline
+1. **Kernel** — from `--kernel-source`: applies `.config`/defconfig, force-enables `CONFIG_DRM`, `CONFIG_DRM_KMS_HELPER`, `CONFIG_INPUT_EVDEV`, `CONFIG_USB_SUPPORT`, `CONFIG_BLK_DEV_INITRD`, `CONFIG_EFI_STUB`, `CONFIG_DEVTMPFS(_MOUNT)`, merges `kernel_fragments`, builds `bzImage`/`Image` + modules, installs modules into the rootfs, and builds/copies the device tree (`kernel_dtb`) for ARM. Otherwise downloads a distro kernel package (`kernel_package`, default `linux-image-amd64`) and extracts it. Failures: `E913`/`E915`.
+2. **Drivers** — package groups `mesa`, `drm`, `input`, `firmware`, `wifi`, `audio`, plus `board` (the board file's `drivers:` list). Downloaded and extracted into the rootfs.
+3. **Payload** — the built binary into `/usr/bin`, resources into `/usr/share/<name>`, a Wayland session entry, and `/etc/cppux/session.sh` (direct DRM exec for `role: shell` + `render: drm`; otherwise `compositor` — default `cage` — wrapping the app).
+4. **Initramfs** — `dracut` when available; otherwise a BusyBox-based initramfs assembled with `cpio | gzip` that mounts proc/sys/dev and either execs the appliance directly or `switch_root`s for installer mode (`E916`).
+5. **Install tailoring** — `/etc/cppux/install.json` (hostname, locale, timezone, keyboard, user + groups, disk/filesystem/partitioning/encryption, ESP size, board id, DTB, extra packages, post-install hooks, confirmation) and a `cppux-install` entry script that detects UEFI vs. legacy firmware.
+6. **Bootloader** — GRUB `grub.cfg` with live + install entries; or systemd-boot `loader.conf`/entries; or `limine.cfg`. Kernel cmdline carries `cppux.session=<name> cppux.mode=<mode>`.
+7. **ISO** — rootfs → zstd SquashFS; for UEFI a 64 MB FAT32 `efi.img` with `BOOTX64.EFI`/`BOOTAA64.EFI` (GRUB standalone or systemd-boot); for legacy a GRUB `core.img` + `cdboot.img` El Torito image; `xorriso` assembles a hybrid ISO (`E917`–`E919`); optional `isohybrid --uefi`.
+8. **USB** — with `--usb-device`, writes the ISO with `dd` (**destructive — verify the device path**); without it, emits `image/write-usb.sh` for a controlled later write (`E91A`/`E91B`).
 
-| Stage | Action |
+## 10. Build pipeline, output layout, exit codes
+
+Stages, in order (each appears as a section in the log): `deps → load → validate → parse → acquire → materialize → emit → fontgen → compile → boot → done`. The native CPPUX source build runs inside `compile` when enabled.
+
+```
+out/
+├── gen/                      emitted C++20
+│   ├── app.cpp               single entry point — identical across OSes
+│   ├── <module>.cpp          AOT modules (app_<name>.cpp for applications)
+│   ├── imports/…hpp          per-import consumer bridges; imports.inc; imports_load.cpp
+│   ├── host_registry.cpp     bindings shared by AOT and VM
+│   ├── abi/component.hpp     abstract component template
+│   ├── vm/<module>_bc.cpp    embedded bytecode arrays (vm/hybrid)
+│   ├── vm_boot.cpp           VM instantiation + plugin attach (vm/hybrid)
+│   └── vm_config.json        effective VM configuration
+├── resources/
+│   ├── icons/ images/ sounds/ fonts/
+│   ├── manifest.json         origin + sha256 + byte cost per asset
+│   ├── component.json        kind, mode, arch, platform, driver, board, interaction, state
+│   ├── board.json interaction.json state.json   (when configured)
+│   └── NOTICE                Material icons license (when used)
+├── bin/<name>[.exe]  bin/plugins/*.so|dll|dylib
+├── cppux-native-build/       native CPPUX CMake build (with --cppux-source)
+├── deploy/                   systemd unit / .desktop / launch.sh (with --boot)
+├── package/  image/          delivery artifacts
+├── CMakeLists.txt            rebuildable without Python
+├── toolchain.cmake           (cross builds)
+└── gen-desktop.log           (default; in the working directory unless --log)
+```
+
+The generated tree rebuilds with CMake alone once sources/assets/dependencies are present. Platform behavior is selected by compile definitions: `CPPUX_ROLE`, `CPPUX_RENDER`, `CPPUX_GPU`, `CPPUX_CONTROLS`, `CPPUX_SCRIPT_MODE`, `CPPUX_KIND`, `CPPUX_INPUT_*`, `CPPUX_FOCUS_RING`, `CPPUX_TARGET_MIN`, `CPPUX_TIMEOUT_S`, `CPPUX_STATE_*`, and `CPPUX_VM_*` (see [gen_desktop.md](gen_desktop.md) for the numeric encodings).
+
+**Exit codes:** 0 success · 1 parse/validation · 2 CLI · 4 compile/link · 5 fontgen · 6 asset processing · 7 acquisition · 8 package/image/policy · 9 VM runtime fault · **10 missing dependency**. The complete diagnostic-code reference is in [gen_desktop.md §6](gen_desktop.md).
+
+## 11. Boot artifacts and deployment
+
+`--boot` selects the deployment artifacts written to `deploy/` (executable path assumption: `/opt/cppux/bin/<name>`):
+
+| Mode | Artifacts |
 |---|---|
-| kernel | build `bzImage`/`Image` and modules (DRM, KMS, evdev, USB, initrd, EFI stub, devtmpfs), or extract a distro kernel; apply board defconfig, DTB, fragments |
-| drivers | fetch and extract board-selected groups: `mesa`, `drm`, `input`, `firmware`, `wifi`, `audio`, plus board-specific firmware |
-| payload | copy binary to `/usr/bin`, resources to `/usr/share/<name>`, write session entry and `session.sh` |
-| initramfs | dracut when available; otherwise busybox initramfs with cpio and gzip; early-boot assets included here |
-| install | write `/etc/cppux/install.json` (hostname, locale, timezone, keyboard, user and groups, disk, filesystem, encryption, ESP size, packages, post-install, confirmation) and a firmware-detecting installer |
-| bootloader | GRUB menu (live and install), systemd-boot entries, or limine config |
-| iso | squashfs rootfs (zstd); FAT ESP with `BOOTX64.EFI` or `BOOTAA64.EFI`; GRUB BIOS `core.img` plus `cdboot.img`; `xorriso` El Torito plus UEFI; `isohybrid --uefi` when present |
-| usb | `dd` the hybrid image, or emit `write-usb.sh` when no device is given |
+| `autostart` | `<name>.desktop` XDG autostart entry + `launch.sh`. |
+| `systemd` | `<name>.service` — `Restart=<--restart>`, `RestartSec=2`, `User=cppux`, `SupplementaryGroups=input video render`, ordered after `graphical.target` (or user sessions when a QPA is set). |
+| `kiosk` | systemd unit + `launch.sh` that execs `cage -- <exe>` (single-app Wayland compositor). |
+| `boot2qt` | systemd unit + `boot2qt.inc` Yocto recipe fragment (`QT_QPA_PLATFORM=eglfs`). |
 
-### 9.3 Session integration
+Environment baked into units/launchers: `QT_QPA_PLATFORM`/`QT_QPA_EGLFS_INTEGRATION` (Qt host), `GDK_BACKEND=wayland` (GTK host), `CPPUX_ROTATION` (board display rotation), `CPPUX_DRM_CONNECTOR` (DRM render + board connector). With `--qpa eglfs|linuxfb` the unit conflicts with `getty@tty1.service`.
 
-`role: shell` with `render: drm` runs the component directly on KMS with no display server. Otherwise it runs under a compositor (`image.compositor`, default `cage`).
-
-### 9.4 Firmware selection
-
-`--boot-mode both` produces a hybrid image. The installer detects firmware at runtime through `/sys/firmware/efi` and installs the matching bootloader.
-
----
-
-<a name="10"></a>
-## 10. Build pipeline and exit codes
-
-### 10.1 Stages
-
-Each writes a `# ===== name =====` log section.
-
-1. **deps** — Python packages, then stage tools
-2. **load** — YAML, overlays, board merge, profiles, tokens, CLI overrides
-3. **validate** — schema and semantics
-4. **parse** — lex, parse, analyze every `.cx` and `.ps`
-5. **acquire** — resolve local imports; download and verify URL imports
-6. **materialize** — icons, images, sounds, plugins into the tree
-7. **emit** — ABI header, bridges, host registry, C++ or embedded bytecode, CMake, manifests
-8. **fontgen** — only when `fonts.fontgen` is present
-9. **compile** — driver invocation
-10. **boot** — deployment artifacts
-11. **done** — binary path logged and printed
-
-### 10.2 Exit codes
-
-| Code | Meaning | Log section |
-|---|---|---|
-| 0 | success | `done` |
-| 1 | parse or validation error | `load` / `validate` / `parse` |
-| 2 | command-line error | usage on stderr |
-| 4 | compiler or linker failure | `compile` |
-| 5 | fontgen failure | `fontgen` |
-| 6 | asset processing failure | `materialize` |
-| 7 | acquisition failure | `acquire` |
-| 8 | package or image failure | `package` / `image:*` |
-| 9 | VM runtime fault | runtime |
-| 10 | missing dependency | `deps` |
-
-### 10.3 Partial output
-
-Earlier stages keep their files. After a compile failure the generated C++ is inspectable and the exact command line is in the log; copy the `CMD` line and run it in `--out` to reproduce.
-
----
-
-<a name="11"></a>
-## 11. Output layout
-
-```
-<out>/
-  gen/
-    app.cpp                    entry point, identical across OSes
-    host_registry.cpp          shared host bindings for AOT and VM
-    imports.inc                include list
-    imports/<name>.hpp         generated bridges
-    imports_load.cpp           loader
-    abi/component.hpp          standard abstract template
-    <name>.cpp, app_<n>.cpp    AOT-lowered scripts
-    vm/<name>_bc.cpp           embedded bytecode arrays
-    vm_boot.cpp                VM instantiation inside main()
-    vm_config.json
-  resources/
-    icons/  images/  sounds/  fonts/
-    manifest.json              origin, license, sha256, bytes per asset
-    component.json             name, version, kind, mode, arch, driver, board
-    NOTICE                     third-party licenses
-  bin/
-    <name>(.exe)
-    plugins/*.so|dll|dylib
-  deploy/                      systemd unit, .desktop, launch.sh
-  package/                     delivery artifacts
-  image/                       kernel, initramfs, rootfs, ISO or USB
-  CMakeLists.txt               rebuildable without Python
-  toolchain.cmake              when cross-compiling
-  cppux.log
-```
-
-The generated tree rebuilds with CMake alone: no Python, no network.
-
----
-
-<a name="12"></a>
 ## 12. The definition language
 
-YAML, `apiVersion: cppux/v1`. **Unknown keys are errors. Tabs are errors.** Scalars carry units (`48px`, `300ms`, `12pt`, `50%`). `$token.path` references resolve against `tokens:`.
+YAML, spaces only (**tabs are errors**, `E002`), top level must be a mapping (`E001`). The schema is closed (`additionalProperties: false`); unknown top-level keys are errors. Required: `apiVersion: cppux/v1`, `kind`, `metadata.name`.
 
 ### 12.1 Top-level sections
 
-| Section | Required | Purpose |
+| Section | Purpose |
+|---|---|
+| `metadata` | `name` (required), `version`, `description` — nothing else. |
+| `extends` | List of base definitions, deep-merged in order before this file. |
+| `profiles` | Named overlays; `--profile NAME` merges one (`E003` if unknown). |
+| `tokens` | Design tokens; any string `$a.b.c` anywhere resolves through this tree (`E030` if unresolvable). |
+| `board_file` / `board` | Hardware description (§14). |
+| `scripts` | Strings or `{source, mode, sandbox, fuel}` objects. First script names the main module. |
+| `applications` | App entries `{name, source, mode, …}`; `.ps` scripts. Hybrid default: apps → VM. |
+| `target` | `platform, arch, render, role, controls, gpu, font_system, script_mode` (§6.2). |
+| `vm` | VM configuration (§6.3 keys in snake_case). |
+| `interaction` | Input profile (§15). |
+| `state`, `security` | Persistence and record protection (§16). |
+| `context` | Ambient context incl. `biometrics` (§17). |
+| `requires` | Build-time library requirements: `libraries: [{name, on, level, optional}]` (`E160/E161/W160`). |
+| `capabilities` | Grants consulted by script analysis (§19.4 and cxscript §6). |
+| `paths` | `plugins` search list; `runtime.resource_root` / `runtime.plugin_dirs` must be `@exe`-relative or absolute (`E421`). |
+| `shell`, `windows` | Shell composition and window policy (runtime contract; shell-only window keys `focus_policy, workspaces, workspace, tiling, snap` warn when role ≠ shell, `W211`). |
+| `mobile`, `audio`, `accessibility` | Kind/runtime configuration blocks. |
+| `fonts` | `system` (`auto ttf bitmap native builtin`), `fontgen: {font_names, point_sizes, bitmap_filter, output_format}`. |
+| `icons` | `sizes` defaults (board-derived when absent). |
+| `sources`, `widgets`, `installer`, `copilot` | Data sources, hosted widgets, installer policy, AI copilot (§ ai doc). |
+| `repositories` | `[{name, url}]` component repositories for `--download name`. |
+| `policy` | Installation/execution policy (runtime contract). |
+| `package` | `formats`, `app_id`, `maintainer`. |
+| `image` | Boot/media/mode/bootloader, kernel keys, `compositor`, `drivers`, `install` (§9). |
+| Kind blocks | `kiosk grid embedded signage hmi greeter dashboard eink widget` (§13). |
+| `build` | `compiler`, `standard`, `optimization`, `arch` defaults. |
+
+### 12.2 Merge semantics
+
+`deep_merge` supports `replace` (default), `append`, and `by_name` list strategies; `by_name` merges entries with matching `name`/`id` in place and **retains new entries**. Loader-private `__base__`/`__file__`/`__board_file__` keys are excluded from schema validation.
+
+## 13. Component kinds
+
+Twelve kinds (`schema.KINDS`), each with a stable numeric id baked as `CPPUX_KIND`:
+
+| Id | Kind | Notes |
 |---|---|---|
-| `apiVersion` | yes | `cppux/v1` |
-| `metadata` | yes | name, version, description |
-| `kind` | yes | one of twelve kinds |
-| `extends` | no | overlay chain, deep merge |
-| `profiles` | no | named overrides; list strategies `replace/append/by_name` |
-| `tokens` | no | color, space, font |
-| `scripts` | no | string or `{source, mode, sandbox, fuel}` |
-| `board` | devices | SoC and hardware description (§13) |
-| `interaction` | recommended | input model and target sizing (§14) |
-| `state` | no | persistence, durability, connector (§15) |
-| `target` | no | platform, arch, render, role, controls, gpu, font_system, script_mode |
-| `vm` | no | heap, fuel, stack, sandbox, source, dynamic import, hot reload, trace, jit |
-| `build` | no | compiler, standard, optimization, include, lib, link, arch, lto, sanitize |
-| `paths` | no | compile-time search and baked runtime paths |
-| `shell` | shell | taskbar, launcher, workspaces, keybindings, protocol, presentation, fallback |
-| `windows` | no | focus_policy, workspaces, defaults, rules |
-| `mobile` | mobile | status bar, navigation, drawer, quick settings, reach, haptics |
-| `sources` | no | data feeds: plugin, method, interval, watch, detail |
-| `widgets` | no | widget instances with bind and on_* |
-| `applications` | no | bundled `.ps` apps and storage/launcher/menu config |
-| `icons` | no | set, style, sizes, extra |
-| `fonts` | no | system, fontgen |
-| `audio` | DAW | backend, rate, block, rt_priority |
-| `accessibility` | no | screen_reader, reduce_motion, high_contrast |
-| `security` | sensitive | at_rest, key derivation, envelope, rotation, audit |
-| `context` | tailoring | providers and biometric policy (§25) |
-| `capabilities` | no | grants and allow-lists |
-| `repositories` | no | package sources |
-| `policy` | no | install limits |
-| `installer` | no | auto_update, channel |
-| `copilot` | AI | endpoints, transport, auth, TLS, policy, speech |
-| `widget` | widget | id, size, anchor, layer, persistence, instances |
-| `package` | no | formats, app_id, maintainer |
-| `image` | no | boot, media, mode, bootloader, kernel, drivers, install |
-| kind sections | per kind | kiosk, grid, embedded, signage, hmi, greeter, dashboard, eink |
+| 0 | `full_desktop` | Complete desktop; typically `role: shell` on Linux. |
+| 1 | `kiosk` | Requires `kiosk.primary_app` or `kiosk.home_url` (`E010`); `hide_cursor` disables the pointer channel. |
+| 2 | `touch_grid` | Tile grid; >64 tiles warns (`W101`, consider paging). |
+| 3 | `embedded` | Industrial/embedded; `min_temp_c < max_temp_c` (`E011`). |
+| 4 | `signage` | Display-only: all input channels forced off, focus ring `none`. |
+| 5 | `industrial_hmi` | Gloved operation; pair with large `target_min`. |
+| 6 | `greeter` | Login/greeter surface. |
+| 7 | `dashboard` | Data-dense panels. |
+| 8 | `eink_panel` | e-Ink; `render: eink`; display-only allowed. |
+| 9 | `widget` | Desktop widget (§ vector_graphics §7); requires `widget.id` (`E012`). |
+| 10 | `ai_desktop` | Requires `copilot:` (`E711`); `shell.presentation: ai` requires `shell.fallback` (`E710`). |
+| 11 | `mobile` | Requires `role: shell` (`E170`); `mobile.navigation` ∈ `gestures, three_button` (`E171`); board display geometry required (`E224`); warns without a board (`W170`). |
 
-### 12.2 `paths`
+Roles: `application` (default), `shell` (Linux-only desktop shell; unlocks desktop lifecycle events), `appliance` (single-purpose boot target). Render backends `x11 wayland drm qt gtk eink` are rejected on Windows/macOS (`E201`).
+
+## 14. Board files
+
+The motherboard is part of the definition. A board file contains a `board:` mapping (or the mapping directly) with exactly these fields: `id` (required), `soc`, `arch`, `cpu_flags`, `gpu`, `display`, `touch`, `modem`, `audio`, `sensors`, `power`, `kernel`, `drivers`. Unknown keys, missing id, or non-Linux targets are `E222`.
 
 ```yaml
-paths:
-  plugins: [./vendor/plugins]
-  assets:  [./assets]
-  cache:   ~/.cache/cppux
-  runtime:
-    resource_root: "@exe/resources"
-    plugin_dirs:   ["@exe/plugins"]
-```
-
-Runtime paths must be `@exe`-relative or explicit absolute (**E421**). Imports resolved outside declared search paths are **E420**.
-
-### 12.3 `windows`
-
-```yaml
-windows:
-  focus_policy: click_to_focus
-  workspaces: 4
-  defaults:
-    decorated: true
-    resizable: true
-    placement: center
-    close_action: quit          # quit | hide | minimize
-    start: normal               # normal | minimized | maximized | hidden
-    animations: { open: fade_scale_150ms, close: fade_120ms }
-  rules:
-    - match: { class: "cppux-panel" }
-      set: { decorated: false, always_on_top: true, skip_taskbar: true,
-             sticky: true, blur_behind: 12px, opacity: 0.95 }
-    - match: { class: "daw-mixer" }
-      set: { ai: false }
-```
-
-Behavior keys: decorated, resizable, size/min/max, always_on_top, fullscreen, placement, opacity, blur_behind, skip_taskbar, sticky, modal, close_action, start, click_through, dpi, workspace, tiling/snap, animations, ai. Shell-only keys in application role produce **W211**.
-
-### 12.4 `capabilities`
-
-```yaml
-capabilities:
-  system.run: { allow: [git, /usr/bin/*], deny_shell: true }
-  fs.write: true
-  net.connect: false
-  ai: true
-  speech: true
-  telephony: true
-  camera: false
-  biometrics: false
-  vault.write: true
-  crypto: true
-  midi: true
-  audio: true
-  serial: true
-  dynamic_import: false
-```
-
-The import set is the sandbox; capabilities bound it. Enforcement is compile-time (E310–E312, E712–E714) and runtime.
-
-### 12.5 `policy` and `repositories`
-
-```yaml
-repositories:
-  - { name: corp, url: "https://apps.example.com/repo", pinned: true, signing_key: ./keys/corp.pub }
-policy:
-  source_lock: single
-  max_programs: 50
-  allow_kinds: [productivity, utilities]
-  require_signature: true
-  allow_external_script: false
-```
-
----
-
-<a name="13"></a>
-## 13. Board files
-
-A device is a specific board, not "Linux on ARM". The board file describes the hardware and drives four things: compile flags, kernel configuration and device tree, driver selection into the image, and runtime geometry.
-
-```yaml
-# boards/counter-rk3588.yaml
+# boards/pocket-sm8550.yaml
 board:
-  id: rockchip-rk3588
-  soc: rk3588
+  id: pocket-sm8550
+  soc: qcom-sm8550
   arch: aarch64
-  cpu_flags: ["-march=armv8.2-a"]
-  gpu:     { vendor: mali, model: g610, driver: panfrost, api: gl }
-  display:
-    connector: DSI-0
-    panel: innolux-p120
-    width: 1080
-    height: 1920
-    dpi: 220
-    refresh_hz: 60
-    rotation: 90
-    safe_area: { top: 0, bottom: 0, left: 0, right: 0 }
-  touch:   { controller: gt911, bus: i2c, points: 5 }
-  modem:   { stack: modemmanager, protocol: mbim, device: /dev/cdc-wdm0 }
-  audio:   { card: rk3588-es8316, ucm: ES8316, rate: 48000, block: 256 }
-  sensors: [accel, ambient]
-  power:   { battery: rk817, thermal_zones: [soc] }
-  kernel:
-    defconfig: rockchip_linux_defconfig
-    dtb: rockchip/rk3588-counter.dtb
-    fragments: [cppux-appliance.config]
-  drivers: [mesa-panfrost, gt911, mbim, alsa-ucm-conf]
+  gpu: { driver: adreno740, api: vulkan }
+  display: { width: 1440, height: 3120, dpi: 515, refresh_hz: 120,
+             rotation: 0, safe_area: { top: 44, bottom: 34 } }
+  touch: { controller: goodix, points: 10 }
+  modem: { type: cellular, sim: 2 }
+  audio: { rate: 48000, block: 256 }
+  kernel: { defconfig: sm8550_defconfig, dtb: qcom/sm8550-pocket.dtb,
+            fragments: [fragments/cppux.cfg] }
+  drivers: [firmware-qcom-adreno, firmware-qcom-wcn]
 ```
 
-### 13.1 Field reference
+`apply_board` supplies defaults (never overrides explicit values): `target.platform=linux`, `target.arch`, `target.gpu` from `gpu.api`; icon sizes from DPI (**≥300 → [24,32]; ≥160 → [16,24,32]; else [16,24]**); `tokens.display.{width,height,dpi,refresh_hz,rotation}`; `mobile.safe_area`; `audio.rate/block`; `image.drivers += board`; `image.kernel_defconfig/dtb/fragments` from `kernel`. Validation: display width/height positive integers, DPI positive (`E223`); board/target arch conflict (`E222`); GPU override warns (`W220`); modem without the `telephony` capability warns (`W221`). The board summary is logged and written to `resources/board.json`.
 
-| Field | Type | Effect |
-|---|---|---|
-| `id`, `soc` | string | recorded in `component.json` and the image manifest |
-| `arch`, `cpu_flags` | string, list | compile and link flags |
-| `gpu` | map | selects `--gpu` default and the Mesa driver package |
-| `display` | map | DPI, refresh, rotation, safe areas; drives icon buckets and layout tokens |
-| `touch` | map | controller driver and maximum touch points |
-| `modem` | map | ModemManager stack and QMI/MBIM protocol |
-| `audio` | map | ALSA card, UCM profile, rate, block size |
-| `sensors` | list | enabled sensor backends |
-| `power` | map | battery driver and thermal zones |
-| `kernel` | map | defconfig, DTB, config fragments |
-| `drivers` | list | packages extracted into the image rootfs |
+## 15. Interaction profiles
 
-### 13.2 Usage
+`interaction:` declares how a human operates the device. Defaults: `pointer: true, keyboard: true, keypad/touch/gamepad/voice/midi: false, focus_ring: standard, target_min: 44px, timeout_s: 0`.
 
-```bash
-gen-desktop build phone.yaml --board boards/pocket-sm8550.yaml --out out/pocket
-gen-desktop build phone.yaml --board boards/pocket-rk3588.yaml --out out/pocket-rk
-gen-desktop image phone.yaml --board boards/pocket-sm8550.yaml --media usb --out out/pocket
-```
+Kind normalization: `mobile` defaults to touch-only with no focus ring (unless explicitly set); `kiosk.hide_cursor` disables the pointer; `signage` forces every channel off. Validation: unknown ring (`E140`); `target_min` parse (`E141`); <24px unusable (`W140`); touch should use ≥44px (88px for gloves) (`W140`); gamepad requires a visible ring (`E141`); no channels on an interactive kind warns display-only (`W141`); `voice` requires the `speech` capability (`E142`), `midi` the `midi` capability (`E143`); `timeout_s` is appliance-oriented (`W142`).
 
-The same definition builds for two boards by swapping the board file. Scripts never change. Unsupported board/platform combinations are **E222**; a missing DTB or defconfig is **E913**.
+Emitted: `resources/interaction.json` + defines `CPPUX_INPUT_POINTER/TOUCH/KEYPAD/GAMEPAD`, `CPPUX_FOCUS_RING` (standard=0, high_contrast=1, ten_foot=2, none=3), `CPPUX_TARGET_MIN`, `CPPUX_TIMEOUT_S`. Script events are gated against this profile (`E144` gamepad, `E145` gesture, `E146` midi — see [cxscript.md](cxscript.md)).
 
----
-
-<a name="14"></a>
-## 14. Interaction profiles
-
-The interaction block is how ten devices feel different while sharing one codebase.
-
-```yaml
-interaction:
-  pointer: true          # mouse or trackpad
-  keyboard: true
-  keypad: false          # numeric keypad only, no pointer
-  touch: false
-  gamepad: false
-  voice: false
-  midi: false
-  focus_ring: standard   # standard | high_contrast | ten_foot | none
-  target_min: 44px       # minimum hit target
-  timeout_s: 0           # inactivity lock; 0 disables
-```
-
-### 14.1 Field reference
-
-| Field | Default | Meaning |
-|---|---|---|
-| `pointer` | true | pointer input and cursor visibility |
-| `keyboard` | true | key events delivered |
-| `keypad` | false | numeric entry device present |
-| `touch` | false | touch and gesture events |
-| `gamepad` | false | pad navigation events |
-| `voice` | false | speech capture and prompts |
-| `midi` | false | MIDI event delivery |
-| `focus_ring` | standard | visual focus treatment |
-| `target_min` | 44px | validator warns on smaller interactive targets (**W140**) |
-| `timeout_s` | 0 | inactivity lock; appliances usually 30–90 |
-
-### 14.2 Recommended profiles
-
-| Device | pointer | touch | keypad | gamepad | focus_ring | target_min |
-|---|---|---|---|---|---|---|
-| Workstation | yes | no | no | no | standard | 44px |
-| Bank terminal | no | optional | yes | no | high_contrast | 72px |
-| Game console | no | no | no | yes | ten_foot | 120px |
-| Factory panel | no | yes | no | no | high_contrast | 88px |
-| Patient intake | no | yes | no | no | high_contrast | 88px |
-| Signage | no | no | no | no | none | — |
-| Phone | no | yes | no | no | none | 56px |
-| Field tablet | no | yes | no | no | high_contrast | 72px |
-
-Disabling `pointer` also disables the cursor and turns on focus navigation; `ui.focus_next()`, `ui.focus_prev()`, `ui.focus_row(n)`, and `ui.activate_focused()` become the primary navigation API.
-
----
-
-<a name="15"></a>
-## 15. State, connectors, and durability
-
-### 15.1 Persistence models
-
-| Model | Authority | Local data | Use |
-|---|---|---|---|
-| `local` | device | full | offline tools,单机 appliances |
-| `server` | server | none or cache only | banking, health, managed labs |
-| `hybrid` | server, local queue | cache plus queue | field work, roaming profiles |
-
-### 15.2 Definition
+## 16. State, connectors, durability, security
 
 ```yaml
 state:
-  persistence: server
-  durability: revisioned          # simple | revisioned | append_only
-  retention_years: 25
+  persistence: hybrid        # local | server | hybrid
+  durability: revisioned     # simple | revisioned | append_only
+  retention_years: 10
   connector:
-    endpoint: "wss://ledger.example/state"
-    cache: ~/.cache/ledger        # or 'none' to forbid local retention
-    sync: on_change               # on_change | on_reconnect | interval | manual
+    endpoint: wss://sync.example.com/v1
+    cache: ~/.cache/cppux/state
+    sync: on_change          # on_change | on_reconnect | interval | manual
     interval: 60s
-    conflict: manual              # manual | last_write | server_wins
-    offline: read_write_queue     # deny | read_only | read_write_queue
-    resume: true                  # long editing sessions survive disconnects
-```
-
-### 15.3 Semantics
-
-- **`cache: none`** forbids any local retention. The device becomes unusable offline by design; `offline: deny` matches.
-- **`offline: read_write_queue`** accepts edits without connectivity and replays them on reconnect.
-- **`durability: revisioned`** keeps an append-only revision history; commits carry a base revision and are rejected on concurrent movement, surfaced as a conflict dialog.
-- **`conflict: manual`** never silently overwrites. The application must present a choice.
-- **`resume: true`** preserves an editing session across disconnect, suspend, and restart.
-
-### 15.4 Events
-
-| Event | Fires when |
-|---|---|
-| `connector.offline` | link lost |
-| `connector.online` | link restored |
-| `connector.synced(n)` | n records replayed |
-| `connector.conflict(c)` | base revision moved or divergent edit |
-
-### 15.5 Security block
-
-For sensitive records:
-
-```yaml
+    conflict: manual         # manual | last_write | server_wins
+    offline: read_write_queue # deny | read_only | read_write_queue
+    resume: true
 security:
-  at_rest: aes-256-gcm
-  key_derivation: pbkdf2-sha256
+  at_rest: aes-256-gcm       # or chacha20-poly1305
   iterations: 600000
-  envelope: true            # per-record data key wrapped by a master key
-  rotation_days: 90
-  audit: append_only
+  envelope: true             # requires the crypto capability
 ```
 
-Envelope encryption means each commit uses a fresh data key wrapped by the master key; rotation re-wraps data keys without re-encrypting payloads.
+Normalization: `persistence` defaults `local`, `durability` `simple`; server/hybrid get the default connector (endpoint required, `E152`); pure `server` without an explicit connector defaults `offline: deny`. Rules: unknown enums `E150/E151/E153`; `cache: none` cannot queue offline writes (`E154`); offline write queue requires `vault.write` (`E155`); automatic conflict resolution on revisioned/append-only state warns about lost edits (`W150`); kiosk + server state should use `cache: none` (`W152`). Security: unsupported cipher or non-integer iterations `E156`; iterations <100000 warns (`W151`); envelope requires `crypto` (`E157`). Security is validated even without a state block. Emitted: `resources/state.json` + `CPPUX_STATE_PERSIST/DURABILITY/OFFLINE`.
 
----
+## 17. Context and biometrics
 
-<a name="16"></a>
-## 16. Component kinds
+`context:` carries ambient signals (locale, presence, environment — runtime contract). Tier-4 biometrics are legal-grade gated; enabling `context.biometrics` requires **all** of: the `biometrics` capability (`E180`), `processing: on_device` (`E181`), `retain_frames: false` (`E182`), `infer_sensitive: false` (`E183`), `enrollment: required` (`E184`), `opt_out: always_visible` (`E185`), a visible `notice` (`E186`); a recorded `legal_review` is strongly recommended (`W180`). Script calls into `vision.*` additionally require an explicit `biometrics: true` grant. See [ai_copilot_desktop.md §11](ai_copilot_desktop.md).
 
-| Kind | Role | Purpose |
-|---|---|---|
-| `full_desktop` | shell / application | taskbar, launcher, window management, widgets |
-| `kiosk` | appliance | one locked application, idle return, pinned exit |
-| `touch_grid` | appliance | paginated tile grid, swipe or pad navigation |
-| `embedded` | appliance | sensors, relays, bounded numeric control |
-| `signage` | appliance | zones, schedule, watchdog |
-| `industrial_hmi` | appliance | tags, trends, alarms over Modbus/CAN/OPC-UA |
-| `greeter` | shell-adjacent | login and lock; PAM or PIN |
-| `dashboard` | application | data-dense tiles, live sources |
-| `eink_panel` | appliance | partial refresh, 1-bit, no animation |
-| `widget` | application | chromeless, anchored, persistent gadget |
-| `ai_desktop` | shell | AI-supplied layout with a static fallback |
-| `mobile` | shell | phone shell: status bar, gestures, drawer, quick settings |
+## 18. Script backends and the embedded VM
 
-### 16.1 Kind sections
-
-| Kind | Keys |
-|---|---|
-| `kiosk` | primary_app, home_url, hide_taskbar, hide_cursor, idle_return_seconds, pin_exit |
-| `grid` | columns, rows, tile_gap_px, paging, swipe, tile_shape |
-| `embedded` | device_model, min_temp_c, max_temp_c, step_c, sensors[], relays[], refresh_ms, has_touch |
-| `signage` | zones[], playlist, schedule[], watchdog |
-| `hmi` | protocol, endpoint, tags[], trends[], alarms[] |
-| `eink` | controller, resolution, refresh, full_refresh_every, dither |
-| `widget` | id, title, size, min_size, max_size, anchor, margin, layer, click_through, show_in_taskbar, resizable, snap_grid, frame_ms, persist, instances, theme_follow, config |
-| `mobile` | status_bar, navigation, drawer, quick_settings, reach, haptics, always_on_display, rotation |
-
-### 16.2 Roles
-
-| Role | Linux | Windows / macOS |
-|---|---|---|
-| `application` | client window | native window plus desktop services |
-| `shell` | real desktop (WM, layer-shell, DRM) | rejected (**E210**) |
-| `appliance` | locked fullscreen | locked fullscreen |
-
-### 16.3 Render backends
-
-`auto, x11, wayland, win32, cocoa, qt, gtk, drm, headless, remote, eink`.
-
-Linux-only backends on Windows or macOS are **E201**. Qt and GTK are hosts *beneath* the cppux UI library; application code never includes their headers.
-
----
-
-<a name="17"></a>
-## 17. Script backends and the embedded VM
-
-| Mode | Scripts become | VM linked | Use |
+| Mode | Scripts become | VM linked | Typical use |
 |---|---|---|---|
-| `aot` | C++20, compiled in | no | production desktops, appliances, widgets |
-| `vm` | bytecode arrays inside the binary | yes | hot reload, user scripts, sandboxed extension |
-| `hybrid` | main to C++; marked scripts to bytecode | yes | fast core, extensible periphery |
+| `aot` | C++20 compiled into the application | no | Production desktops, appliances, widgets. |
+| `vm` | `const uint8_t[]` bytecode arrays | yes | Hot reload, user scripts, sandboxed extensions. |
+| `hybrid` | `scripts:` → AOT, `applications:` → VM (per-entry `mode` overrides) | yes | Native core, extensible periphery. |
 
-```yaml
-scripts:
-  - { source: main.cx, mode: aot }
-  - { source: student.cx, mode: vm, sandbox: strict, fuel: 300000 }
+Per-script entries: `{source: user.ps, mode: vm, sandbox: strict, fuel: 300000}`.
+
+For VM/hybrid builds the generator emits `gen/vm/<module>_bc.cpp` (bytecode arrays), `gen/vm_boot.cpp`, and `gen/vm_config.json`. **The VM is instantiated inside the produced program** — `attach_vm(app)` constructs a static `cppux::vm::VM` with the effective config, loads each module, optionally attaches the CPPUX canvas plugin, binds the shared host registry, registers events, and attaches to the app. There is no external interpreter. Both backends resolve imported calls through the same host registry, so a plugin behaves identically under AOT and VM.
+
+When a canvas plugin is selected, the bootstrap emits:
+
+```cpp
+if (!cppux::vm_plugin::attach(vm))
+  throw std::runtime_error("CPPUX VM plugin: VM must implement register_native(...), "
+                           "unregister_native(...), and publish_surface(...)");
 ```
 
-### 17.1 The VM is inside the program
+The concrete VM runtime must satisfy that contract ([cppux.md §10](cppux.md)). Safety knobs: heap/fuel/stack limits, sandbox levels, `allow_source` (requires a sandbox), `allow_dynamic_import` (requires the capability), hot reload (warned on appliances). Bytecode internals: [cxscript.md §9](cxscript.md).
 
-`vmgen` emits `gen/vm/<name>_bc.cpp` holding the bytecode as a `const uint8_t[]`, and `gen/vm_boot.cpp` which constructs a `cppux::vm::VM`, adds modules, binds the host registry, registers events, and attaches it to the application before `app.run()`. There is **no external interpreter**.
-
-### 17.2 Bytecode
-
-Container `CXB1`: constant pool, name pool, import table, function table, event table, visitor table, code. Stack machine with indexed locals, closure cells for `nonlocal`, and `AWAIT` suspending a frame that the host trampoline resumes on the UI loop. Inspect with `gen-desktop dis`.
-
-### 17.3 Safety
-
-Fuel budget, call-depth cap, heap ceiling, and sandbox level bound every handler. Exceeding a limit raises a catchable VM error (E801–E806), never a hang. `--vm-allow-source` requires a sandbox (**E331**); dynamic import requires the capability (**E332**).
-
----
-
-<a name="18"></a>
-## 18. CXScript essentials
-
-Python-like surface, one dynamic type, compiled ahead of time.
-
-```python
-from "lib::ui" import ui
-from "lib:cppux-netinfo" import netinfo:
-    def networks() -> array
-    def connect(ssid: str, key: str) -> bool callback done(ok, err)
-
-def signal(p):
-    if p > 66:
-        return "full"
-    elif p > 33:
-        return "medium"
-    else:
-        return "low"
-
-visit netinfo.networks() as net:
-    ui.menu.item(net.ssid)
-    on update: ui.menu.refresh(net.ssid)
-    on remove: ui.menu.remove(net.ssid)
-
-on create:
-    try:
-        ok, err = await netinfo.connect("Cafe", key)
-        ui.toast("Connected" if ok else err)
-    except as e:
-        ui.toast(f"Network error: {e}")
-    finally:
-        ui.set("#busy", value=False)
-```
-
-**Statements:** `def`, `on`, `visit`, `if/elif/else`, `while`, `for`, `match/case`, `try/except/finally`, `return`, `pass`, `break`, `continue`, `global`, `nonlocal`, assignment including tuple unpack and augmented forms.
-
-**Operators:** `+ - * / % ** //`, chained comparisons, `and or not`, `in / not in`, `??`, `?.`, ternary `a if c else b`, f-strings.
-
-**Events:** desktop lifecycle (`boot, shutdown, restart, login, logout, lock, unlock`) is Linux shell only; application events (`create, close, resize, activate, deactivate, suspend, resume, key, drop, show, hide, theme.change`) and ambient events (`idle, tick, net.change, device.add/remove, power.low, connector.*`) work everywhere; device events (`gesture, gamepad, midi.*`, `sensors.*`, `telephony.*`) require the matching interaction flag and capability.
-
----
-
-<a name="19"></a>
 ## 19. Imports and the asset pipeline
 
-### 19.1 Schemes
+Schemes: `lib::name` (built-in system library), `lib:name` or a bare/`.so|.dll|.dylib` path (native plugin), `https://…` (URL bundle, checksum-pinned), `material:style` (icon set), `image:path`, `wav:path`, `application:path` / `.ps`. Resolution order: plugin search paths (CLI `--plugin-path` > `paths.plugins`), then repositories/`--download name=URL` for missing components (`E401`/`E925` are fatal otherwise). URL imports must declare `sha256` for libraries (`E430`); acquisitions are size-capped (`--max-download`, default 64M), traversal/symlink/hardlink-guarded (`E433`), cached under `~/.cache/cppux/downloads/<digest>/`, and recorded in `cppux.lock.json`.
 
-| Scheme | Kind | Loading |
+Materialization: icons are tree-shaken to referenced names, rasterized by the pure-Python scanline rasterizer (4× supersampled, curves flattened) into tintable **A8 atlases** (`<style>_a8_<size>.atlas`, `map.json`), with optional pre-tinted BGRA copies; images are wrapped into `CPXIMG01` containers; WAVs must be 16-bit PCM mono/stereo (`E410`); bundles expand per their `cxmanifest.json`. Every asset lands in `resources/manifest.json` with origin, SHA-256, and byte cost; the Apache-2.0 `NOTICE` is emitted when Material icons are used. Full walkthrough: [gen_desktop_usage.md §4](gen_desktop_usage.md).
+
+## 20. Native CPPUX build integration
+
+```sh
+gen-desktop build app.yaml --script-mode aot \
+    --cppux-source /path/to/cppux --out build/app
+```
+
+What happens inside the `compile` stage:
+
+1. The source tree is validated (`CMakeLists.txt` + `include/cppux.h`, else `E604`).
+2. CMake configures `<out>/cppux-native-build` with `CPPUX_BUILD_EXAMPLES=OFF`, `CPPUX_BUILD_TESTS=OFF`, `CPPUX_BUILD_VM_PLUGIN=ON|OFF`, the selected compiler, and the cross toolchain file when present. CMake itself is a hard requirement (`E604`).
+3. `cmake --build … --config Release --parallel [--jobs N] --target cppux [cppux_vm_plugin]`.
+4. The public `include/` dir is added to the include path; the **actual** library artifact is located by searching the build tree (`libcppux.a|.so|.dylib`, `cppux.lib`) — multi-config generators that place outputs under `Release/` are handled — and its directory is added to the library path.
+5. The generated application links against it. The emitted `CMakeLists.txt` also carries `add_subdirectory(<source> cppux-native)` + `target_link_libraries(<app> PRIVATE cppux::cppux [cppux_vm_plugin])` so a CMake-only rebuild reproduces the integration.
+
+Plugin variants:
+
+```sh
+# build the plugin from source (VM or hybrid required)
+gen-desktop build app.yaml --script-mode vm \
+    --cppux-source /path/to/cppux --build-cppux-plugin --out build/app
+
+# or use an already-built plugin (.so / .dylib / .dll; Windows links the .lib)
+gen-desktop build app.yaml --script-mode vm \
+    --cppux-source /path/to/cppux \
+    --cppux-vm-plugin /path/to/cppux_vm_plugin.so --out build/app
+```
+
+All plugin paths require `--script-mode vm|hybrid` (`E604` in AOT). The plugin is built from the *same* canvas implementation as the native library — it is not a second renderer. Host contract and the 46 bindings: [vector_graphics_usage.md §3](vector_graphics_usage.md) and `cppux-package/cppux/VM_PLUGIN.md`.
+
+## 21. Reproducible and offline builds
+
+```sh
+gen-desktop fetch device.yaml                 # populate cache + cppux.lock.json
+gen-desktop build --input device.yaml --offline --out out/repro
+```
+
+With `--offline`, any uncached acquisition fails (`E432`) rather than touching the network. Icons resolve from the cache or the built-in fallback set (`--material-offline`); the pinned Material tag, lockfile digests, and the resource manifest together make asset drift detectable. Commit `cppux.lock.json` alongside the definition.
+
+## 22. Logs and troubleshooting
+
+The log (default `gen-desktop.log`, override `--log`) is sectioned per stage; every external command is recorded as `CMD cwd=… exit=… :: …` with full output. `--verbose` mirrors sections and command output to stderr. `--report json` emits diagnostics as JSON for CI.
+
+| Symptom | Likely cause | Remedy |
 |---|---|---|
-| `lib::name` | system library plugin | verified load, static or shared |
-| `lib:name` | external C ABI plugin | verified dynamic load |
-| `https://...` | URL acquisition | download, verify, extract, classify |
-| `material:style` | icon library | fetch, style, rasterize |
-| `image:path` | picture | decode and convert |
-| `wav:path` | sound | validate PCM |
-| `application:path.ps` | application | compile and link |
-
-### 19.2 Resolution and tree shaking
-
-The compiler walks every script and markup file and collects references. The shipped icon set is the union of explicit `names:` and every `icons.*` or `material/*` reference. A 300-icon library with 12 references produces a 12-entry atlas; the name map still covers the declared set so typos fail at build time.
-
-| Format | 16 px | 24 px | 32 px | 60 icons at 3 sizes |
-|---|---|---|---|---|
-| A8 coverage, tintable | 256 B | 576 B | 1 KiB | about 110 KiB |
-| BGRA, baked color | 1 KiB | 2.3 KiB | 4 KiB | about 440 KiB |
-
-Ship A8 and tint from tokens. Bake BGRA only for a fixed brand color that never themes.
-
-### 19.3 URL acquisition
-
-```
-resolve -> lockfile -> cache hit? -> download (HTTPS, timeout, size cap)
-        -> SHA-256 verify -> traversal-guarded extract -> classify
-        -> operate -> materialize -> update cppux.lock.json
-```
-
-Rules: `http://` needs `--allow-insecure` (E431); URL `lib` imports must pin `sha256` (E430); offline cache miss is E432; archive traversal is E433; oversize is E434.
-
-A `.cxpkg` bundle is a zip with `cxmanifest.json` describing contents, so one URL can supply images, sounds, icons, and plugins together.
-
-### 19.4 Transformation
-
-| Kind | Transformation |
-|---|---|
-| icons | SVG path parse, flatten, 4x supersampled scanline fill, A8 or BGRA atlas per style and size, `map.json` |
-| images | decode or convert to BGRA with header; mip chain when GPU is enabled |
-| sounds | validate 16-bit PCM mono or stereo, copy |
-| fonts | `fontgen` bitmap families at declared sizes with the chosen filter |
-
-### 19.5 Materialization and manifest
-
-```json
-{
-  "name": "icons", "kind": "icons", "style": "rounded",
-  "sizes": [16, 24, 32], "source": "material:rounded",
-  "material_tag": "v1.0.0", "license": "Apache-2.0",
-  "sha256": "9f2c...", "bytes": 112640
-}
-```
-
-The manifest is the audit trail: origin, license, hash, and byte cost for every asset. Material icons emit a NOTICE file.
-
-### 19.6 Three routes into the image
-
-| Route | Location | Use |
-|---|---|---|
-| package | `/usr/share/<name>/` | desktop applications, package-manager updates |
-| root filesystem | squashfs in the ISO or device image | appliances, kiosks, phones |
-| initramfs | inside the initial ramdisk | assets needed before root mounts (boot splash, early UI) |
-
-### 19.7 Budgets
-
-| Device class | Asset budget | Technique |
-|---|---|---|
-| Phone | 2–6 MB | two icon sizes, A8 only, zstd squashfs |
-| Kiosk | 5–20 MB | larger hero art, one sound, fewer sizes |
-| Embedded HMI | under 1 MB | bitmap fonts, `nearest`, 8–12 icons |
-| Desktop | 10–40 MB | full icon set, multiple themes |
-
-Trim sizes first, then icon count, then switch BGRA to A8, then compress harder.
-
----
-
-<a name="20"></a>
-## 20. System libraries
-
-Twenty-eight libraries in six groups. **Every one is a plugin** (§21). Every library implements `available()`, `caps()`, `backend()`, and `version()`.
-
-### 20.1 Foundation (L0) — required everywhere
-
-| Library | API |
-|---|---|
-| **system** | `os_info()`, `computer()`, `hostname()`, `uptime()`, `env(name)`, `cpu_percent()`, `memory()`, `tasks()`, `spawn(exe,args,cwd,env,track)`, `run(...)` *async*, `detach(exe,args)` |
-| **time** | `now(fmt)`, `parts()`, `date()`, `monotonic()`, `timezone()`, `format(ts,fmt)`, `parse(s,fmt)`, `sleep(ms)` *async*, `timer(interval,fn)` |
-| **math** | `sqrt pow abs floor ceil round trunc sign sin cos tan asin acos atan atan2 log log10 exp hypot fmod min max clamp lerp random seed is_nan`; constants `pi e tau inf nan` |
-| **fs** | `volumes()`, `usage(p)`, `list(p)`, `stat(p)`, `exists(p)`, `read_text(p)`, `write_text(p,d)`, `read_bytes(p)`, `write_bytes(p,h)`, `mkdir remove rename copy`, `watch(p)`, `home()`, `temp_dir()` |
-| **ui** | constructors: window, column, row, grid, stack, flow, scroll, spacer, label, button, textfield, toggle, checkbox, radio_group, slider, image, panel, menu, popover, canvas, copilot, gauge, trend_chart, sparkline, table, tree_view, tabs, toast_host, on_screen_keyboard, pin_pad. Operations: `add remove set get show hide toggle focus tween safe_area semantics render cite toast confirm prompt dialog config instance ai reduce_motion on`, `menu.*`, `launcher.*`, `focus_next focus_prev focus_row activate_focused` |
-| **apps** | `list()`, `launch(id)`, `recent()`, `categories()`, `running()`, `terminate(id)`, `info(id)`, `back()` |
-| **audio** | `play(sound,volume,loop)`, `stop(h)`, `volume()`, `set_volume(v)`, `devices()`, `output_device(id)` |
-| **net** | `status()`, `online()`, `metered()`, `interfaces()`, `wireless_state()`, `networks()`, `connect(ssid,key)` *async*, `disconnect()` |
-
-### 20.2 Desktop integration (L1)
-
-| Library | API |
-|---|---|
-| **session** | `current_user()`, `start(user)`, `lock()`, `logout()`, `tray(icon,on_click)`, `autostart(bool)`, `single_instance(id)`, `idle()` |
-| **display** | `monitors()`, `primary()`, `set_rotation(deg)`, `brightness()`, `set_brightness(v)` |
-| **input** | `devices()`, `gestures(bool)`, `pointer_enable(bool)`, `keyboard_layout()`, `pointer_warp(x,y)` |
-| **clipboard** | `read_text()`, `write_text(s)`, `read_image()`, `write_image(h)`, `formats()` |
-| **notify** | `send(title,body,icon,actions)`, `close(h)`, `on action` |
-| **installer** | `search(q)`, `info(name)`, `install(name)`, `remove(name)`, `update(name)`, `download(name)`, `list()`, `channels()` — all async where networked |
-| **auth** | `pam(service)` *async*, `verify_pin(pin)` *async*, `biometric(prompt)` *async*, `session_valid()`, `enroll(template)` |
-
-### 20.3 Data and intelligence (L1/L3)
-
-| Library | API |
-|---|---|
-| **vault** | `search(q)`, `read(p)`, `write(p,d)`, `stat(p)`, `list(prefix)`, `hydrate(p)`, `evict(p)`, `pin(p)`, `unpin(p)`, `sync()`, `index_status()` |
-| **ai** | `send(prompt)`, `edit(kind,text,scope)`, `confirm(id,verb,args)`, `cancel()`, `enable(bool)`, `enabled()`; events `on_text on_ui on_citation on_tool` |
-| **speech** | `wake_word(phrase)`, `listen()`, `stop_listening()`, `speak(text,voice)`, `stop_speaking()`, `barge_in(bool)`, `voices()` |
-| **crypto** | `derive(pass,salt,iters)`, `encrypt(key,data)`, `decrypt(key,nonce,ct,tag)`, `hash(alg,data)`, `random_bytes(n)`, `sign(key,data)`, `verify(key,data,sig)` |
-
-### 20.4 Device (L2)
-
-| Library | API |
-|---|---|
-| **power** | `percent()`, `state()`, `time_remaining()`, `profile()`, `set_profile(p)`, `thermal()`, `suspend_allowed()` |
-| **sensors** | `list()`, `read(name)`, `watch(name,interval)` |
-| **haptics** | `tap()`, `impact(strength)`, `pattern(array)`, `cancel()`, `available()` |
-| **telephony** | `signal()`, `state()`, `dial(number)`, `answer()`, `hangup()`, `dtmf(d)`, `sms_send(to,text)`, `data_state()` |
-
-### 20.5 Media and instruments (L2/L3)
-
-| Library | API |
-|---|---|
-| **camera** | `devices()`, `open(id,opts)`, `frame()`, `close()`, `available()` |
-| **vision** | `count(frame)`, `enroll(template)`, `match(frame)`, `detect(frame,model)` |
-| **midi** | `ports()`, `open(port)`, `send(bytes)`, `note_on note_off cc pitch_bend clock`, `learn(target)` |
-| **gfx** | `path_new()`, `move_to line_to cubic_to arc close`, `bounds(p)`, `to_svg(p)`, `contains(p,x,y)`, `area(p)`, `rasterize(p,size,ss,rgb)`, `render_async(...)`, `save_png(bmp,path)` |
-
-### 20.6 Industrial (L3)
-
-| Library | API |
-|---|---|
-| **serial** | `ports()`, `open(port,baud)`, `write(h,bytes)`, `read(h,n)`, `close(h)`, `modbus_tcp(endpoint)`, `read_registers(h,addr,n)`, `write_register(h,addr,v)`, `can_open(iface)`, `can_send(h,id,data)` |
-
-### 20.7 Backend matrix (summary)
-
-| Library | Linux | Windows | macOS | Mobile |
-|---|---|---|---|---|
-| system | posix/procfs | Win32/WMI | posix/sysctl | posix |
-| fs | inotify | RDCW | FSEvents | inotify |
-| ui | Wayland/X11/DRM/Qt/GTK | Win32 | Cocoa | DRM/Wayland |
-| audio | PipeWire/ALSA | WASAPI | CoreAudio | ALSA/UCM |
-| net | NetworkManager | WlanAPI | CoreWLAN | ModemManager/NM |
-| notify | D-Bus | WinRT | UserNotifications | D-Bus |
-| auth | PAM | Hello | LocalAuthentication | PAM |
-| power | upower | GetSystemPowerStatus | IOPowerSources | sysfs/PMIC |
-| telephony | ModemManager | MB API | unsupported | ModemManager |
-| camera | V4L2/libcamera | Media Foundation | AVFoundation | libcamera |
-| midi | ALSA seq | Windows MIDI | CoreMIDI | ALSA seq |
-| serial | termios/SocketCAN | COM/vendor | IOKit | termios/SocketCAN |
-
-`gen-desktop libs show <name>` prints the full API and matrix for one library.
-
----
-
-<a name="21"></a>
-## 21. The plugin mandate and component ABI
-
-### 21.1 The five rules
-
-| Rule | Requirement |
-|---|---|
-| **R1 Signature identity** | The script-facing API is identical on every platform. No platform branches in scripts. |
-| **R2 Facade plus backends** | An OS-independent facade over per-OS backends chosen at load time by the registry. |
-| **R3 Semantic identity** | Same units, ordering, error taxonomy, and async semantics wherever the OS permits. |
-| **R4 Explicit degradation** | Unsupported operations return a typed failure. Silent no-ops and false success are defects. |
-| **R5 Negotiable capability** | `available()` and `caps()` let scripts adapt; definitions may require a library and fail at build time. |
-
-### 21.2 Conformance levels
-
-| Level | Name | Requirement |
-|---|---|---|
-| L0 | Foundation | fully implemented everywhere; build fails without it |
-| L1 | Desktop | implemented on all three desktop OSes; mobile may degrade |
-| L2 | Device | implemented on the owning device class; explicit unsupported elsewhere |
-| L3 | Optional | may be absent; `available()` false; definition may require it |
-
-```yaml
-requires:
-  libraries:
-    - { name: telephony, level: L2, on: mobile }
-    - { name: midi, level: L3, optional: true }
-```
-
-### 21.3 C++ abstract template
-
-`cppux::abi::component<Derived>` (CRTP) with `plugin_component`, `service_component`, `widget_component`, `source_component`. A component supplies `kind_name`, `name`, `version`, a `methods` table, `invoke`, and `invoke_async`; lifecycle hooks default to no-ops.
-
-### 21.4 C ABI shim
-
-```c
-cx_pod cx_NAME(const cx_pod* args, size_t nargs);                        /* sync  */
-void   cx_NAME(const cx_pod* args, size_t nargs, cx_callback cb, void*); /* async */
-cx_plugin_info cppux_plugin_abi(void);
-int  cx_component_load(void);
-int  cx_component_init(void);
-void cx_component_start(void);
-void cx_component_stop(void);
-```
-
-Exported with `CPPUX_EXPORT_COMPONENT`, `CPPUX_EXPORT_SYNC`, `CPPUX_EXPORT_ASYNC`.
-
-### 21.5 Load sequence
-
-Locate in baked plugin dirs, `dlopen`/`LoadLibrary`, `cppux_plugin_abi()`, ABI check (E403), signature check against the manifest (E404), bind each `cx_*` (E402), `cx_component_init`, register host bindings for both AOT and VM callers.
-
-Marshalling is automatic: `value` to `cx_pod` and back; callbacks post to the UI loop and resume an AOT coroutine or a VM frame. Returned composite data is freed by the bridge; async plugins must copy arguments before threading.
-
-### 21.6 Conformance suite
-
-| Test | Assertion |
-|---|---|
-| Signature | manifest entry points match `describe_json` exactly |
-| Availability | `available()` agrees with `probe()` |
-| Degradation | every unsupported call returns a typed failure |
-| Async | callback resumes on the UI loop; arguments copied before threading |
-| Handles | destructors run; no leak across 10,000 cycles |
-| Capability | gated calls fail without the grant, succeed with it |
-| Threads | no blocking on the UI loop; no allocation in RT callbacks |
-| Parity | identical golden outputs across platforms |
-| Offline | network libraries degrade cleanly |
-| Backend swap | replacing a backend changes nothing above the facade |
-
-```bash
-gen-desktop conform --target linux
-gen-desktop conform --lib telephony --target mobile
-```
-
-### 21.7 Versioning
-
-ABI is an integer, currently 1; a mismatch refuses to load. Library versions are semantic and additive within a major. Deprecation is marked in `caps()`, warned for one minor cycle, removed only at a major. Signatures never change in place.
-
----
-
-<a name="22"></a>
-## 22. Graphics: canvas and draw
-
-| Route | Use for |
-|---|---|
-| **Canvas** (`ui.canvas`) | live, resolution-independent interface art: gauges, meters, playheads, charts |
-| **Draw library** (`lib::gfx`) | geometry math, hit testing, offscreen rasterization, SVG and PNG export |
-
-Canvas API: `path, rect, circle, rounded_rect, fill, stroke, text, image, icon, solid, linear, radial, conic, save, restore, translate, rotate, scale, clip, opacity, blend, shadow, static, drop_static, hit, invalidate, semantics`, plus `on_pointer` and `on_click`.
-
-Interop between the two routes is explicit: `gfx.to_svg(path)` feeds a canvas path, and a `gfx` bitmap handle can be drawn with `canvas.image(...)`.
-
-Three habits: **cache static art** with `static(key, fn)`, **invalidate narrowly**, **stop the frame clock when hidden**. Drop static layers on resize and theme change.
-
----
-
-<a name="23"></a>
-## 23. Real-time and audio
-
-| Layer | Thread | Allowed |
-|---|---|---|
-| Interface and script | main loop | layout, state, messages |
-| Control | worker | file I/O, network, AI requests, preset loading |
-| Audio | real-time callback | lock-free DSP only |
-
-The audio callback allocates nothing, locks nothing, logs nothing, and performs no I/O. Parameters arrive through a lock-free queue; graphs swap between blocks.
-
-| Metric | Target |
-|---|---|
-| MIDI to sound | under 10 ms |
-| Audio block | 64–256 frames at 48 kHz |
-| Interface frame | 16 ms |
-| Meters and playhead | 30–60 Hz, local canvas |
-| AI round trip | 100 ms to 3 s, never in the audio path |
-
-```yaml
-audio: { backend: pipewire, rate: 48000, block: 128, rt_priority: 80 }
-```
-
-`lib::audio` is playback. A real-time engine is a separate component (`lib:cppux-audio`) exposing transport, tracks, clips, DSP handles, meter snapshots, and an xrun counter.
-
----
-
-<a name="24"></a>
-## 24. The AI plane
-
-The server is a **client of the device, not its owner**. It proposes; the device disposes.
-
-| May supply | May never supply |
-|---|---|
-| Declarative UI (CXUI-B): trees, text, images, canvas paths, dialogs, citations | Executable code — the format has no script opcode |
-| Gated verbs: `ui.patch`, `app.launch`, `preset.apply` | Anything reaching a real-time thread |
-| Suggestions returned as data | Anything from a window where AI is off |
-
-```yaml
-copilot:
-  endpoints: { session: "wss://ai.example/session" }
-  capabilities: [ui.stream]
-  policy: { default: enabled, confirm_actions: true, egress_allow: ["ai.example"], offline_fallback: static }
-windows:
-  rules:
-    - match: { class: "daw-mixer" }
-      set: { ai: false }
-```
-
-`ui.ai(target, False)` disables a window at runtime: no context leaves, no frames arrive, microphone capture stops, and a visible badge appears. An `ai_desktop` must declare `shell.fallback` (**E710**) and a `copilot` section (**E711**).
-
-Every generated frame is validated before commit: node budget, depth, table indices, asset hashes, opcode arity (E701–E708). Rejected frames render an error card, never a partial UI.
-
----
-
-<a name="25"></a>
-## 25. Context, consent, and biometrics
-
-### 25.1 Context tiers
-
-| Tier | Signal | Consent |
-|---|---|---|
-| 0 | Neutral default | none; always available |
-| 1 | Explicit choice | by tapping |
-| 2 | Ambient: daypart, queue length, anonymous party count | none; non-personal |
-| 3 | Loyalty tap (QR or NFC) | explicit action |
-| 4 | Enrolled member match | written enrollment plus on-screen notice |
-
-```yaml
-context:
-  providers: [explicit, daypart, party_count, loyalty]
-  biometrics:
-    enabled: false
-    enrollment: required
-    processing: on_device
-    retain_frames: false
-    template_ttl_days: 90
-    infer_sensitive: false
-    notice: "Personalize your menu? Enrolled members are matched on this device only."
-    opt_out: always_visible
-```
-
-### 25.2 Non-negotiable controls for tier 4
-
-Enrollment-only matching, never identification of strangers. On-device inference; frames never leave the device. Frames discarded immediately; only revocable templates with expiry retained. Visible notice and equal-prominence opt-out. No inference of race, religion, health, disability, or emotional state. Session-scoped, no cross-visit tracking without separate consent. Jurisdiction gate: biometrics ship **disabled**; enabling requires explicit policy and legal review (BIPA, CUBI, GDPR Art. 9).
-
-The neutral experience must be **complete**, not degraded. If opting out produces a worse product, consent is not free.
-
----
-
-<a name="26"></a>
-## 26. Toolchains and architectures
-
-### 26.1 Recommendation
-
-**C++20 source is the universal intermediate.** Driving mature compilers preserves the standard library, coroutines, RAII, `<filesystem>`, and the existing library ecosystem, while inheriting multi-architecture codegen, LTO, PGO, sanitizers, and debug info. Direct LLVM-IR emission is deliberately **not** the shipping path.
-
-| Driver | Best for |
-|---|---|
-| `g++` | distro-native Linux builds |
-| `clang++` | cross-compilation (`--target=`), sanitizers |
-| `cl` / `clang-cl` | Windows |
-| `<triple>-g++` | selected automatically when cross-compiling and present |
-
-### 26.2 Architectures
-
-| Arch | Linux triple | CPU flags |
-|---|---|---|
-| x86_64 | x86_64-linux-gnu | `-march=x86-64-v2` |
-| i686 | i686-linux-gnu | `-march=i686 -msse2` |
-| aarch64 | aarch64-linux-gnu | `-march=armv8-a` |
-| armv7 | armv7l-linux-gnueabihf | `-march=armv7-a -mfpu=neon -mfloat-abi=hard` |
-| riscv64 | riscv64-linux-gnu | `-march=rv64gc -mabi=lp64d` |
-| ppc64le | powerpc64le-linux-gnu | `-mcpu=power8` |
-| s390x | s390x-linux-gnu | `-march=z13` |
-
-Unsupported arch is **E220**; a missing triple is **E221**; a board/platform mismatch is **E222**. Cross builds emit `toolchain.cmake`.
-
----
-
-<a name="27"></a>
-## 27. Font generation
-
-The `fontgen` stage runs **only** when `fonts.fontgen` is present. `--font-system bitmap` alone selects the runtime font path.
-
-```yaml
-fonts:
-  system: bitmap
-  fontgen:
-    work_directory: ./fonts
-    output_format: bitmap
-    point_sizes: [16, 24, 36]
-    font_names: [system, monospace]
-    bitmap_filter: lanczos3
-```
-
-```
-fontgen --work-directory <out>/resources/fonts --font-name <family> \
-        --point-sizes <p1,p2,...> --output <...> --filter <filter> --format <format>
-```
-
-Dependency-gated: missing is **E920** (or `--download fontgen`). Non-zero exit is **E500**. Filters: `lanczos3` sharpest, `bilinear` balanced, `nearest` pixel-exact for e-ink and very small sizes.
-
----
-
-<a name="28"></a>
-## 28. Boot artifacts and deployment
-
-| `--boot` | Artifact | Environment |
-|---|---|---|
-| `autostart` | `~/.config/autostart/<name>.desktop` | normal session |
-| `systemd` | unit after `graphical.target`, `Restart=` per `--restart` | session |
-| `systemd` + `--qpa eglfs/linuxfb` | unit on a bare TTY, getty suppressed | appliance, no display server |
-| `kiosk` | `launch.sh` running under `cage` | Wayland kiosk |
-| `boot2qt` | unit plus Yocto fragment, `QT_QPA_PLATFORM=eglfs` | boot straight into the UI |
-
-Runtime dependencies: `libcppux` (plus `libcppux-vm` for VM modes), the renderer's platform libraries, font backends when `ttf`, and the `resources/` tree at the baked path.
-
-Use `--app-mode module` for third-party widgets and applications so a crash cannot take down the shell.
-
----
-
-<a name="29"></a>
-## 29. Logs and troubleshooting
-
-The log is timestamped text with `# ===== section =====` markers. Each child invocation writes a `CMD` line before and after, with combined stdout and stderr between.
-
-| Symptom | Code | Cause | Fix |
-|---|---|---|---|
-| missing required dependencies | 10 | tool absent | install it, or `--download` |
-| missing python packages | 10 | PyYAML/jsonschema | `pip install`, or `--download` |
-| tab character is not allowed | 1 | tab indentation | use spaces |
-| renderer not available on platform | 1 | mismatch | use `native`, `qt`, or `win32` |
-| shell role is Linux-only | 1 | role/platform | use `application` plus services |
-| kiosk requires primary_app or home_url | 1 | empty kiosk | supply one |
-| interactive target below minimum | 1 (W140) | small control | raise size or `target_min` |
-| board/platform mismatch | 1 | wrong board file | correct `board.arch` |
-| component not found | 7 | plugin path | fix `paths.plugins` or `--download X=URL` |
-| sha256 mismatch | 7 | corrupted or wrong pin | correct the pin |
-| offline and not cached | 7 | no cache | run `fetch` first |
-| fontgen failed | 5 | bad args | read the `fontgen` section |
-| compile/link failed | 4 | headers or libs | read `compile`; reproduce the `CMD` line |
-| no build output | 8 | package/image before build | run `build` first |
-| kernel or DTB unavailable | 8 | board kernel config | `--kernel-source` or fix `board.kernel` |
-| no UEFI boot image produced | 8 | grub/systemd-boot missing | install or `--download` |
-| library unsupported on platform | runtime | L2/L3 gap | check `available()`; adapt or require it |
-
----
-
-<a name="30"></a>
-## 30. Diagnostic reference
-
-| Range | Domain | Examples |
-|---|---|---|
-| E001–E099 | schema, lexical, tokens | E001 schema, E002 tab, E003 profile/indent, E010/E011 parse, E030 token |
-| E100–E199 | interaction and layout | W140 target below minimum |
-| E200–E299 | target validity | E201 render/platform, E210 shell role, E220 arch, E221 triple, E222 board mismatch |
-| E300–E399 | script semantics | E300 lifecycle gate, E310–E312 capabilities, E320–E323 scope/control, E331/E332 VM options |
-| E401–E419 | plugin and asset loading | E401 not found, E402 symbol, E403 ABI, E404 signature, E410 asset |
-| E420–E429 | path control | E420 outside search, E421 runtime path |
-| E430–E439 | URL acquisition | E430 checksum, E431 insecure, E432 offline, E433 traversal, E434 size |
-| E500–E599 | fontgen | E500 generator failure |
-| E600–E699 | compilation | E600 link failure, E601 no sources |
-| E700–E799 | AI plane | E701–E708 CXUI-B validation, E710/E711 AI desktop, E712–E714 capabilities |
-| E801–E899 | VM runtime | stack, pc, fuel, opcode faults |
-| E900–E919 | packaging and images | E900 no build, E901 format, E902–E90B tools, E912–E919 image stages |
-| E920–E929 | dependencies | E920 missing, E921 python, E924 index, E925 no source |
-| W1xx/W2xx/W3xx | warnings | W101 grid paging, W110 bitmap fonts, W140 small target, W211 shell-only key, W301 unimported module |
-
----
-
-<a name="31"></a>
-## 31. Normative rules
-
-These govern every subsystem. They are not advice.
-
-1. **Paint handlers are pure.** No I/O, no network, no allocation, no AI. Do work in `async def`; then invalidate.
-2. **The audio callback is a desert.** Nothing that can block may enter it.
-3. **AI never reaches a real-time thread.** It supplies declarative UI and gated verbs.
-4. **The neutral experience must be complete, not degraded.** Otherwise consent is not free.
-5. **Biometrics ship disabled.** Enabling requires enrollment-only matching, on-device inference, no frame retention, revocable templates with expiry, visible notice, equal-prominence opt-out, no sensitive-attribute inference, and legal review.
-6. **Tailor at the latest moment that is still cheap.** Palette at build time, density in a profile, content at runtime. Never recompile to change a headline.
-7. **Missing dependencies are fatal.** `--download` is the explicit authorization.
-8. **Every library is a plugin.** There is no privileged built-in code path.
-9. **Silent no-ops and false success are defects.** Unsupported calls return a typed failure.
-10. **One source, many operating systems.** Generated `app.cpp` and the application header never change per OS.
-11. **Nothing is discovered at runtime.** Every asset and capability is declared, verified, and baked.
-12. **Conflicts are surfaced, never silently resolved.** Revisioned state requires an explicit choice.
-
----
-
-<a name="32"></a>
-## 32. Appendices
-
-### A. Enumerations
-
-| Name | Values |
-|---|---|
-| kind | full_desktop, kiosk, touch_grid, embedded, signage, industrial_hmi, greeter, dashboard, eink_panel, widget, ai_desktop, mobile |
-| role | application, shell, appliance |
-| render | auto, x11, wayland, win32, cocoa, qt, gtk, drm, headless, remote, eink |
-| controls | painted, native, hybrid |
-| gpu | none, gl, vulkan |
-| script_mode | aot, vm, hybrid |
-| arch | x86_64, i686, aarch64, armv7, riscv64, ppc64le, s390x |
-| focus_ring | standard, high_contrast, ten_foot, none |
-| persistence | local, server, hybrid |
-| durability | simple, revisioned, append_only |
-| conflict | manual, last_write, server_wins |
-| offline | deny, read_only, read_write_queue |
-| package formats | cxpkg, tar, zip, deb, rpm, appimage, flatpak, snap, nsis, msi, macapp, dmg, pkg, oci |
-| bootloaders | grub, systemd-boot, limine |
-| icon styles | filled, outlined, rounded, sharp |
-| launcher styles | classic, flyout, grid, tiles, search, rail |
-| library levels | L0, L1, L2, L3 |
-
-### B. Typical invocations
-
-```bash
-# CI validation
-gen-desktop lint device.yaml --strict --report json
-
-# production desktop
-gen-desktop build device.yaml --script-mode aot --target linux --render wayland \
-    --role shell --gpu gl --boot systemd --out out/desktop
-
-# extensible lab machine with sandboxed student scripts
-gen-desktop build device.yaml --script-mode hybrid --vm-sandbox strict --vm-hot-reload --out out/lab
-
-# board-tailored phone
-gen-desktop build phone.yaml --board boards/pocket-sm8550.yaml --compiler clang++ --download --out out/pocket
-gen-desktop image phone.yaml --board boards/pocket-sm8550.yaml --media usb --boot-mode uefi --out out/pocket
-
-# cross-compile
-gen-desktop build device.yaml --arch aarch64 --compiler clang++ --sysroot /opt/sysroots/arm64 --out out/arm64
-
-# reproducible offline build
-gen-desktop fetch device.yaml
-gen-desktop build device.yaml --offline --out out/repro
-
-# deliver
-gen-desktop package device.yaml --format deb --format appimage --format flatpak --out out/desktop
-
-# bootable appliance
-gen-desktop image device.yaml --boot-mode both --media iso --image-mode appliance \
-    --kernel-source /usr/src/linux --download --out out/iso
-
-# library inspection and conformance
-gen-desktop libs show telephony
-gen-desktop conform --target linux
-```
-
-### C. The invariant
-
-Generated `app.cpp` and the application header never change per operating system. All platform logic lives in `libcppux` and its library plugins, selected by compile flags and board files. Every subsystem in this manual exists to preserve that contract.
+| Exit 10, `E920` | Missing tool | Install per the hint, or `--download`. |
+| `E401 component not found` | Plugin not on the search path | `--plugin-path`, `paths.plugins`, or `--download name=URL`. |
+| `E430 sha256 mismatch / required` | Unpinned or changed download | Pin `sha256` in the import or tool index; never `--no-verify` casually. |
+| `E432 offline … not cached` | Offline without prior `fetch` | Run `fetch` online once. |
+| `E600 compile/link failed` | See the compile section of the log | Fix the first compiler error; check include/lib paths and runtime contracts. |
+| `E604` | Bad `--cppux-source`, missing CMake, plugin in AOT mode | Point at the native tree root; use VM/hybrid for plugins. |
+| `E210 shell role is Linux-only` | `role: shell` on Windows/macOS | Use `role: application` there. |
+| `E310 capability` | Script calls a gated API | Grant it under `capabilities:` (see cxscript §6). |
+| `E900 no build output` | `package`/`image` before `build` | Build into the same `--out` first. |
+
+The full diagnostic catalog lives in [gen_desktop.md §6](gen_desktop.md).
