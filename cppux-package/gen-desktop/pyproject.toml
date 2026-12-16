@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gen-desktop"
+version = "1.0.0"
+description = "CPPUX 1.0 compiler - AOT C++20 + embedded VM, boards, packages, bootable images"
+requires-python = ">=3.11"
+dependencies = ["PyYAML>=6.0", "jsonschema>=4.0"]
+
+[project.scripts]
+gen-desktop = "cppux_build.cli:main"
+cppux-build = "cppux_build.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

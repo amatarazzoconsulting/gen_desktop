@@ -1,0 +1,447 @@
+#include "doctest_lite.h"
+#include "cppux.h"
+#include <memory>
+using namespace cppux;
+using namespace cppux::text;
+
+// ------------------------------------------------------------------ basics
+TEST(value_units) {
+  CHECK_NEAR((10_px).to_px(), 10.0, 1e-9);
+  CHECK_NEAR(value(72,unit::pt).to_px(), 96.0, 1e-9);
+  CHECK_NEAR((2_em).to_px(0,16), 32.0, 1e-9);
+  CHECK_NEAR((50_pct).to_px(200), 100.0, 1e-9);
+  CHECK(value("12.5em").units()==unit::em);
+  CHECK_NEAR(value("12.5em").num(), 12.5, 1e-9);
+  CHECK(value("auto").is_auto());
+}
+TEST(color_roundtrip) {
+  CHECK(color::hex("#FF8000").rgb()==0xFF8000u);
+  CHECK(color("red").rgb()==0xFF0000u);
+  CHECK_NEAR(color::hsl(120,1,0.5).g(), 1.0, 1e-6);
+  CHECK(color::white().darker(0.25).hex()=="#BFBFBF");
+  CHECK_NEAR(color::black().alpha(0.3).a(), 0.3, 1e-9);
+}
+TEST(utf8_indexing) {
+  auto v = utf8_index("Aé中😀");
+  CHECK(v.size()==4);
+  CHECK(v[1].len==2 && v[2].len==3 && v[3].len==4);
+  CHECK(v[2].cp==0x4E2D);
+  CHECK(utf8_encode(0x1F600)=="\xF0\x9F\x98\x80");
+}
+
+TEST(standard_element_builtins) {
+  document d; title t("Title"); heading1 h1("One"); heading2 h2("Two"); heading3 h3("Three");
+  paragraph p("Paragraph"); cppux::div dv; cppux::span sp; button b("Action"); textbox tb("Enter text");
+  CHECK(d.tag()=="doc");CHECK(t.tag()=="title");CHECK(h1.tag()=="h1");CHECK(h2.tag()=="h2");
+  CHECK(h3.tag()=="h3");CHECK(p.tag()=="p");CHECK(dv.tag()=="div");CHECK(sp.tag()=="span");
+  CHECK(b.tag()=="button");CHECK(tb.tag()=="textbox");CHECK(tb.css().placeholder=="Enter text");
+  CHECK(b.css().cursor==cursor_type::hand);CHECK(sp.css().display==display_type::inline_);
+}
+
+// ------------------------------------------------------------------ registry
+TEST(registry_priority_and_availability) {
+  register_all_backends();
+  auto names = device_registry::instance().names();
+  CHECK(!names.empty());
+  auto avail = device_registry::instance().available();
+  CHECK(std::find(avail.begin(),avail.end(),"headless")!=avail.end());
+  auto d = device_registry::instance().create("headless");
+  CHECK(d && d->name()=="headless" && d->headless());
+  CHECK(device_registry::instance().create("no-such-backend")==nullptr);
+}
+TEST(custom_backend_registration) {
+  struct dummy : device_backend {
+    std::string name() const override {return "test-dummy";}
+    std::unique_ptr<device_window> create_window(const window_desc&) override {return nullptr;}
+  };
+  device_registry::instance().add({"test-dummy",500,[]{return true;},
+                                   []{return std::make_unique<dummy>();},""});
+  CHECK(device_registry::instance().available().front()=="test-dummy");
+  device_registry::instance().add({"test-dummy",500,[]{return false;},
+                                   []{return std::make_unique<dummy>();},""});
+  CHECK(device_registry::instance().available().front()!="test-dummy");
+}
+
+// ------------------------------------------------------------------ font adapter
+TEST(font_adapter_has_working_backend_everywhere) {
+  register_all_backends();
+  auto& fm = font_manager::instance();
+  auto backend_names=fm.backend_names();
+  CHECK(!backend_names.empty());
+  CHECK(std::find(backend_names.begin(),backend_names.end(),"builtin")!=backend_names.end());
+  font_request r; r.size_px=20;
+  auto f = fm.resolve(r);
+  CHECK(f && f->primary);
+  CHECK(f->metrics().ascender > 0);
+  CHECK(f->metrics().space_advance > 0);
+}
+TEST(font_adapter_fallback_across_backends) {
+  // A mock backend that ONLY covers CJK — proves the adapter chains backends.
+  struct cjk_face : font_face {
+    font_metrics m;
+    cjk_face(){ m.ascender=16; m.descender=-4; m.space_advance=10; m.units_per_em=1000; }
+    std::string backend() const override {return "mock-cjk";}
+    std::string family() const override {return "Mock CJK";}
+    font_metrics metrics() const override {return m;}
+    bool has_codepoint(char32_t c) const override {return is_cjk(c);}
+    uint32_t glyph_index(char32_t c) const override {return uint32_t(c);}
+    glyph_metrics measure(uint32_t, const render_options&) const override {
+      glyph_metrics g; g.advance_x=20; g.width=18; g.height=18; g.bearing_y=16; return g; }
+    bool rasterize(const raster_spec&, glyph_bitmap& o) override { o={}; return true; }
+  };
+  struct cjk_backend : font_backend {
+    std::string name() const override {return "mock-cjk";}
+    std::shared_ptr<font_face> open(const font_request&, std::string*) override {return nullptr;}
+    std::shared_ptr<font_face> fallback_for(char32_t c, const font_request&) override {
+      return is_cjk(c) ? std::make_shared<cjk_face>() : nullptr; }
+  };
+  auto& fm = font_manager::instance();
+  fm.add_backend(std::make_unique<cjk_backend>());
+  fm.clear_caches();
+  font_request r; r.size_px=20; r.families={"__no_such_family__"};
+  auto rf = fm.resolve(r);
+  CHECK(rf->face_for(U'A')->backend() != "mock-cjk");
+  CHECK(rf->face_for(0x4E2D)->backend() == "mock-cjk");
+
+  auto runs = fm.shape("A中B", rf, render_options{});
+  CHECK(runs.size()==3);                       // Latin / CJK / Latin itemisation
+  CHECK(runs[1].face->backend()=="mock-cjk");
+}
+TEST(glyph_cache_reuse) {
+  auto& fm = font_manager::instance();
+  fm.clear_caches();
+  font_request r; r.size_px=18;
+  auto rf = fm.resolve(r);
+  raster_spec s; s.glyph_id = rf->primary->glyph_index(U'A'); s.opt.font_size_px=18;
+  auto a = fm.rasterize(rf->primary.get(), s);
+  auto b = fm.rasterize(rf->primary.get(), s);
+  CHECK(a && b && a.get()==b.get());
+  CHECK(fm.stats().glyph_hits >= 1);
+  s.phase_x = 0.5;                              // different subpixel phase → new entry
+  auto c = fm.rasterize(rf->primary.get(), s);
+  CHECK(c.get()!=a.get());
+}
+
+// ------------------------------------------------------------------ positioning
+TEST(snapping_policies) {
+  CHECK_NEAR(snap_advance(0.0, 10.4, advance_rounding::fractional,1), 10.4, 1e-9);
+  CHECK_NEAR(snap_advance(0.0, 10.4, advance_rounding::integer,   1), 10.0, 1e-9);
+  CHECK_NEAR(snap_advance(10.4,10.4, advance_rounding::glyph_snap,1), 21.0, 1e-9);
+  // integer rounding accumulates error; fractional does not
+  double pf=0, pi=0;
+  for (int i=0;i<100;++i){ pf=snap_advance(pf,10.4,advance_rounding::fractional,1);
+                           pi=snap_advance(pi,10.4,advance_rounding::integer,1); }
+  CHECK_NEAR(pf, 1040.0, 1e-6);
+  CHECK_NEAR(pi, 1000.0, 1e-6);
+  CHECK_NEAR(snap_baseline(13.49, baseline_policy::pixel_snap,1), 13.0, 1e-9);
+  CHECK_NEAR(snap_baseline(13.49, baseline_policy::fractional,1), 13.49, 1e-9);
+  CHECK_NEAR(snap_baseline(13.49, baseline_policy::half_pixel,1), 13.5, 1e-9);
+}
+TEST(subpixel_phase_quantisation) {
+  double whole=0;
+  CHECK_NEAR(quantise_phase(10.30, subpixel_grid::quarter,&whole), 0.25, 1e-9);
+  CHECK_NEAR(whole, 10.0, 1e-9);
+  CHECK_NEAR(quantise_phase(10.95, subpixel_grid::quarter,&whole), 0.0, 1e-9);
+  CHECK_NEAR(whole, 11.0, 1e-9);                 // phase carries into the whole pixel
+  CHECK_NEAR(quantise_phase(10.7, subpixel_grid::off,&whole), 0.0, 1e-9);
+  CHECK_NEAR(whole, 11.0, 1e-9);
+}
+TEST(letter_and_word_spacing) {
+  auto& fm = font_manager::instance();
+  font_request r; r.size_px=16; r.families={"__mono__"};
+  auto rf = fm.resolve(r);
+  render_options o; o.font_size_px=16; o.wrap=wrap_mode::none;
+  layout_constraints c; c.origin={0,0,0,0};
+  auto base = layout_text("AAAA", rf, o, c);
+  o.letter_spacing = 3.0;
+  auto spaced = layout_text("AAAA", rf, o, c);
+  CHECK_NEAR(spaced.width - base.width, 12.0, 1e-6);   // 4 glyphs × 3px
+}
+TEST(kerning_reduces_advance) {
+  auto& fm = font_manager::instance();
+  fm.set_backend_order({"builtin"});            // deterministic kern table
+  fm.clear_caches();
+  font_request r; r.size_px=20; auto rf=fm.resolve(r);
+  render_options o; o.font_size_px=20; o.wrap=wrap_mode::none;
+  layout_constraints c; c.origin={0,0,0,0};
+  auto on  = layout_text("AVA", rf, o, c);
+  render_options k=o; k.kerning=kerning_mode::none;
+  auto off = layout_text("AVA", rf, k, c);
+  CHECK(on.width < off.width);
+  fm.set_backend_order({});
+}
+TEST(baseline_is_pixel_snapped) {
+  auto& fm=font_manager::instance();
+  font_request r; r.size_px=17; auto rf=fm.resolve(r);
+  render_options o; o.font_size_px=17; o.baseline=baseline_policy::pixel_snap;
+  layout_constraints c; c.origin={0,0.37,500,0};
+  auto L = layout_text("Hg", rf, o, c);
+  CHECK_NEAR(L.first_baseline, std::round(L.first_baseline), 1e-9);
+  o.baseline=baseline_policy::fractional;
+  auto F = layout_text("Hg", rf, o, c);
+  CHECK(std::fabs(F.first_baseline-std::round(F.first_baseline))>1e-9 ||
+        std::fabs(F.first_baseline-L.first_baseline)<1e-9);
+}
+TEST(wrapping_and_alignment) {
+  auto& fm=font_manager::instance();
+  font_request r; r.size_px=16; auto rf=fm.resolve(r);
+  render_options o; o.font_size_px=16; o.wrap=wrap_mode::word;
+  layout_constraints c; c.max_width=120; c.origin={0,0,120,0};
+  auto L = layout_text("the quick brown fox jumps over the lazy dog", rf, o, c);
+  CHECK(L.lines.size() > 1);
+  for (auto& l : L.lines) CHECK(l.width <= 120.0 + 1e-6);
+
+  o.align=text_align::center; o.wrap=wrap_mode::none;
+  layout_constraints w; w.max_width=400; w.origin={0,0,400,0};
+  auto C = layout_text("hi", rf, o, w);
+  CHECK_NEAR(C.lines[0].x, (400.0 - C.width)*0.5, 1e-6);
+
+  o.align=text_align::right;
+  auto Rr = layout_text("hi", rf, o, w);
+  CHECK_NEAR(Rr.lines[0].x, 400.0 - Rr.width, 1e-6);
+}
+TEST(justify_stretches_only_spaces) {
+  auto& fm=font_manager::instance();
+  font_request r; r.size_px=16; auto rf=fm.resolve(r);
+  render_options o; o.font_size_px=16; o.wrap=wrap_mode::word; o.align=text_align::justify;
+  layout_constraints c; c.max_width=200; c.origin={0,0,200,0};
+  auto L = layout_text("alpha beta gamma delta epsilon zeta eta theta", rf, o, c);
+  CHECK(L.lines.size()>=2);
+  CHECK(L.lines[0].justified);
+  CHECK_NEAR(L.lines[0].width, 200.0, 1e-6);
+  CHECK(!L.lines.back().justified);            // last line is never stretched
+}
+TEST(max_lines_and_ellipsis) {
+  auto& fm=font_manager::instance();
+  font_request r; r.size_px=16; auto rf=fm.resolve(r);
+  render_options o; o.font_size_px=16; o.max_lines=2; o.overflow=overflow_mode::ellipsis_end;
+  layout_constraints c; c.max_width=90; c.origin={0,0,90,0};
+  auto L = layout_text("a very long sentence that will certainly not fit in two lines", rf, o, c);
+  CHECK(L.truncated);
+  CHECK(L.lines.size()==2);
+}
+TEST(vertical_centering) {
+  auto& fm=font_manager::instance();
+  font_request r; r.size_px=16; auto rf=fm.resolve(r);
+  render_options o; o.font_size_px=16; o.valign=vertical_align::middle;
+  layout_constraints c; c.max_width=300; c.max_height=100; c.origin={0,0,300,100};
+  auto L = layout_text("X", rf, o, c);
+  CHECK(L.first_baseline > 40.0);
+}
+
+// ------------------------------------------------------------------ DOM
+TEST(dom_ownership_no_double_free) {
+  auto root = make<document>();
+  auto& b = create<button>("one");             // arena-owned reference
+  root->add(b);                                // adopts
+  root->add(b);                                // second add is a safe no-op
+  CHECK(root->children().size()==1);
+  root->add(make<button>("two"));
+  CHECK(root->children().size()==2);
+  CHECK(root->children()[0]->parent()==root.get());
+  root->children()[0]->detach();
+  CHECK(root->children().size()==1);
+}
+TEST(dom_attributes_apply_to_style) {
+  auto d = make<cppux::div>();
+  d->attr(bg(color::red()), padding(12_px), width(50_pct), font_size(2_em));
+  CHECK(d->css().bg.rgb()==0xFF0000u);
+  CHECK_NEAR(d->css().padding.to_px(), 12.0, 1e-9);
+  CHECK_NEAR(d->css().width.to_px(400), 200.0, 1e-9);
+  CHECK(d->get<cppux::padding>() != nullptr);
+  CHECK(d->get<cppux::margin>() == nullptr);
+}
+TEST(dom_serialization_is_not_empty) {
+  auto root = make<document>();
+  root->attr(bg(color::white()), padding(8_px));
+  root->add(create<paragraph>("hello <world> & friends"));
+  auto s = root->serialize();
+  CHECK(s.find("<doc")==0);
+  CHECK(s.find("padding:8")!=std::string::npos);
+  CHECK(s.find("&lt;world&gt;")!=std::string::npos);
+  CHECK(s.find("</doc>")!=std::string::npos);
+}
+TEST(event_bubbling) {
+  auto root = make<document>();
+  auto child = make<button>("x");
+  auto* c = child.get();
+  int root_hits=0, child_hits=0;
+  root->on_click([&](const serialized_event&){ ++root_hits; });
+  c->on_click([&](const serialized_event&){ ++child_hits; });
+  root->add(std::move(child));
+  serialized_event e; e.type=event_type::click;
+  c->dispatch(e);
+  CHECK(child_hits==1 && root_hits==0);        // handled at child, stops
+  auto other = make<cppux::div>();
+  auto* o = other.get(); root->add(std::move(other));
+  o->dispatch(e);
+  CHECK(root_hits==1);                         // bubbled to root
+}
+TEST(headless_end_to_end_render) {
+  register_all_backends();
+  auto dev = device_registry::instance().create("headless");
+  window_desc d; d.width=200; d.height=80;
+  auto win = dev->create_window(d);
+  CHECK(win && win->get_surface());
+  painter p(win->get_surface());
+  win->get_surface()->fill(color::white());
+  auto root = make<document>();
+  root->attr(bg(color::white()), padding(8_px));
+  root->add(create<heading3>("Rendered"));
+  root->layout({0,0,200,80}, p);
+  root->paint(p);
+  win->present();
+  // something non-white must have been drawn
+  auto* s = win->get_surface();
+  bool ink=false;
+  for (int y=0;y<s->height() && !ink;++y)
+    for (int x=0;x<s->width();++x) {
+      const uint8_t* px=s->pixels()+size_t(y)*s->stride()+size_t(x)*4;
+      if (px[0]<200||px[1]<200||px[2]<200){ ink=true; break; }
+    }
+  CHECK(ink);
+}
+
+
+// ------------------------------------------------------------------ vector canvas
+TEST(rgba_surface_channel_order_and_alpha_blending) {
+  struct rgba_surface final : cppux::surface {
+    std::vector<uint8_t> data = std::vector<uint8_t>(4, 0);
+    int width() const override { return 1; }
+    int height() const override { return 1; }
+    int stride() const override { return 4; }
+    uint8_t* pixels() override { return data.data(); }
+    cppux::pixel_format format() const override { return cppux::pixel_format::rgba8888; }
+  } s;
+  s.fill(cppux::color::blue());
+  CHECK(s.data[0] == 0 && s.data[1] == 0 && s.data[2] == 255 && s.data[3] == 255);
+  cppux::canvas::context c(1,1);
+  c.fill_rect({0,0,1,1},cppux::canvas::brush::solid({1,0,0,0.5}));
+  c.render(s);
+  CHECK(s.data[0] >= 126 && s.data[0] <= 129);
+  CHECK(s.data[1] == 0);
+  CHECK(s.data[2] >= 126 && s.data[2] <= 129);
+  CHECK(s.data[3] == 255);
+}
+
+TEST(a8_surface_fill_is_byte_safe) {
+  struct a8_surface final : cppux::surface {
+    uint8_t data[2]={0,0};
+    int width() const override { return 2; }
+    int height() const override { return 1; }
+    int stride() const override { return 2; }
+    uint8_t* pixels() override { return data; }
+    cppux::pixel_format format() const override { return cppux::pixel_format::a8; }
+  } s;
+  s.fill(cppux::color::white());
+  CHECK(s.data[0]==255 && s.data[1]==255);
+  cppux::canvas::context c(2,1);
+  c.fill_rect({0,0,2,1},cppux::canvas::brush::solid(cppux::color::red()));
+  c.render(s); // A8 is intentionally not a vector-color render target.
+  CHECK(s.data[0]==255 && s.data[1]==255);
+}
+
+TEST(vector_arc_handles_full_and_extreme_sweeps) {
+  using namespace cppux::canvas;
+  path full; full.arc(0,0,10,0,6.283185307179586);
+  CHECK(full.nodes().size() > 10);
+  path extreme; extreme.arc(0,0,10,1e308,-1e308);
+  CHECK(extreme.nodes().size() > 10);
+  CHECK(extreme.nodes().size() <= 4097);
+}
+
+TEST(vector_path_geometry_and_brushes) {
+  using namespace cppux::canvas;
+  path p; p.move_to(2,2).line_to(20,2).quad_to(24,10,20,18)
+      .cubic_to(16,22,8,22,4,18).arc(10,10,4,0,1.0).close();
+  CHECK(!p.empty()); CHECK(p.key()!=0); CHECK(p.bounds().w>0 && p.bounds().h>0);
+  path e; e.ellipse(10,10,5,3,0.2); CHECK(e.bounds().w>9 && e.bounds().h>5);
+  path rr; rr.rounded_rect({1,1,30,20},4); CHECK(rr.bounds().w==30);
+  path both; both.add_path(p).add_path(e); CHECK(both.bounds().w>=p.bounds().w);
+  auto s=brush::solid(color::red()); CHECK(s.sample({0,0}).rgb()==0xFF0000u);
+  auto l=brush::linear({0,0},{10,0},{{0,color::black()},{1,color::white()}});
+  CHECK(l.sample({0,0}).r()<l.sample({10,0}).r());
+  auto r=brush::radial({0,0},0,{0,0},10,{{0,color::black()},{1,color::white()}});
+  CHECK(r.sample({0,0}).r()<r.sample({10,0}).r());
+  auto c=brush::conic({0,0},0,{{0,color::red()},{1,color::blue()}});
+  CHECK(c.sample({1,0}).r()>c.sample({-1,0}).r());
+  auto wrapped=brush::conic({0,0},-3.141592653589793,{{1,color::blue()},{0,color::red()}});
+  CHECK(wrapped.sample({-1,0}).r()>0.9);
+  auto two_center=brush::radial({0,0},0,{5,0},2,{{0,color::black()},{1,color::white()}});
+  CHECK(two_center.sample({5,0}).r()>two_center.sample({0,0}).r());
+  auto img=std::make_shared<image_data>();img->width=img->height=1;img->stride=4;img->format=pixel_format::bgra8888;img->pixels={0,0,255,255};
+  auto pat=brush::pattern(img,true);CHECK(pat.sample({0,0}).r()>0.9);
+}
+TEST(vector_context_renders_native_cpu_surface) {
+  using namespace cppux::canvas;
+  register_all_backends();auto dev=device_registry::instance().create("headless");window_desc wd;wd.width=64;wd.height=64;auto win=dev->create_window(wd);auto* s=win->get_surface();s->fill(color::black());
+  context c(64,64);path circle;circle.ellipse(20,20,10,10);c.fill(circle,brush::linear({10,10},{30,10},{{0,color::red()},{1,color::blue()}}));
+  path ln;ln.move_to(2,40).line_to(50,40);stroke_style ss;ss.width=3;c.stroke(ln,brush::solid(color::white()),ss);
+  c.save();c.translate(20,0);c.fill_rect({0,45,8,8},brush::solid(color::green()));c.restore();
+  c.set_opacity(.5);c.fill_rect({40,2,10,10},brush::solid(color::white()));c.set_opacity(1);
+  c.set_blend(blend::add);c.fill_rect({2,2,4,4},brush::solid(color::blue()));c.set_blend(blend::normal);
+  c.set_shadow({1,1,2,color::black()});c.clear_shadow();
+  c.clip(path{}.move_to(0,0).line_to(64,0).line_to(64,64).line_to(0,64).close());
+  auto im=std::make_shared<image_data>();im->width=im->height=1;im->stride=4;im->pixels={255,255,0,255};c.draw_image(im,{52,2,8,8});c.draw_icon(im,{52,12,8,8},color::white());
+  text_style ts;ts.size=8;c.draw_text("V",{2,55},ts,brush::solid(color::white()));
+  int count=0;c.static_layer("cached",[&](context& q){++count;q.fill_rect({55,40,5,5},brush::solid(color::red()));});c.static_layer("cached",[&](context&){++count;});CHECK(count==1);
+  c.push_layer({0,0,64,64},.8);c.fill_rect({45,45,8,8},brush::solid(color::yellow()));c.pop_layer();
+  path hit;hit.move_to(1,1).line_to(15,1).line_to(15,15).line_to(1,15).close();c.hit_region("hot",hit);CHECK(c.hit_test({5,5})=="hot");CHECK(c.hit_test({30,30}).empty());
+  c.invalidate();c.invalidate({0,0,20,20});c.render(*s);
+  auto pixel=[&](int x,int y){return s->pixels()+size_t(y)*s->stride()+size_t(x)*4;};
+  CHECK(pixel(20,20)[2]>0 || pixel(20,20)[0]>0);CHECK(pixel(4,40)[0]>0);CHECK(pixel(22,47)[1]>0);
+  c.clear({0,0,4,4});c.render(*s);
+}
+TEST(canvas_element_respects_dom_bounds) {
+  register_all_backends();auto dev=device_registry::instance().create("headless");window_desc wd;wd.width=32;wd.height=32;auto win=dev->create_window(wd);auto* s=win->get_surface();s->fill(color::black());
+  canvas_element ce("bounded");ce.attr(width(10_px),height(10_px));ce.on_paint([](canvas::context& c){c.fill_rect({0,0,20,20},canvas::brush::solid(color::red()));});
+  painter p(s);ce.layout({5,5,10,10},p);ce.paint(p);
+  auto px=[&](int x,int y){return s->pixels()+size_t(y)*s->stride()+size_t(x)*4;};
+  CHECK(px(6,6)[2]>200);CHECK(px(16,6)[0]==0&&px(16,6)[1]==0&&px(16,6)[2]==0);
+  CHECK(px(2,2)[0]==0&&px(2,2)[1]==0&&px(2,2)[2]==0);
+}
+
+TEST(canvas_element_callback_and_pointer) {
+  using namespace cppux;
+  canvas_element ce("test-canvas");int paints=0,pointers=0;std::string hit;ce.on_paint([&](canvas::context& c){++paints;c.fill_rect({0,0,8,8},canvas::brush::solid(color::red()));c.hit_region("native-hotspot",canvas::path{}.move_to(0,0).line_to(8,0).line_to(8,8).line_to(0,8).close());});ce.on_pointer([&](const canvas::pointer_event& e){if(e.kind=="down")++pointers;hit=e.hit;});
+  register_all_backends();auto dev=device_registry::instance().create("headless");window_desc wd;wd.width=20;wd.height=20;auto win=dev->create_window(wd);painter p(win->get_surface());ce.paint(p);CHECK(paints==1);
+  serialized_event e;e.type=event_type::mouse_down;e.button=1;e.mouse_x=4;e.mouse_y=4;ce.dispatch(e);CHECK(pointers==1);CHECK(hit=="native-hotspot");ce.request_frame();ce.set_frame_interval(16);CHECK(ce.frame_interval()==16);
+}
+
+
+TEST(vector_clip_transform_dash_and_shadow) {
+  using namespace cppux::canvas;
+  register_all_backends();auto dev=device_registry::instance().create("headless");window_desc wd;wd.width=48;wd.height=48;auto win=dev->create_window(wd);auto* s=win->get_surface();s->fill(color::white());
+  context c(48,48);path clip;clip.ellipse(12,12,7,7);c.clip(clip);c.fill_rect({0,0,24,24},brush::solid(color::red()));c.render(*s);
+  auto px=[&](int x,int y){return s->pixels()+size_t(y)*s->stride()+size_t(x)*4;};
+  CHECK(px(12,12)[2]>200);CHECK(px(1,1)[2]>200); // untouched white remains white
+  CHECK(px(12,12)[0]<30);CHECK(px(22,22)[0]>200); // outside clip remains white
+  s->fill(color::white());context t(48,48);t.translate(10,5);path box;box.move_to(0,0).line_to(8,0).line_to(8,8).line_to(0,8).close();t.fill(box,brush::solid(color::blue()));
+  stroke_style dash;dash.width=2;dash.dash={2,2};path line;line.move_to(0,20).line_to(30,20);t.stroke(line,brush::solid(color::black()),dash);
+  t.set_shadow({2,2,2,color::black()});t.fill_rect({20,0,6,6},brush::solid(color::red()));t.clear_shadow();t.render(*s);
+  CHECK(px(12,5)[0]>200); // transformed blue path
+  CHECK(px(34,12)[0]<200 || px(34,12)[1]<200 || px(34,12)[2]<200); // shadow or red body
+  path hit;hit.move_to(0,0).line_to(5,0).line_to(5,5).line_to(0,5).close();t.hit_region("moved",hit);CHECK(t.hit_test({11,6})=="moved");
+}
+
+
+TEST(vector_clear_damage_and_rotated_clip) {
+  using namespace cppux::canvas;
+  register_all_backends();auto dev=device_registry::instance().create("headless");
+  window_desc wd;wd.width=40;wd.height=40;auto win=dev->create_window(wd);auto* s=win->get_surface();
+  s->fill(color::white());context clear_ctx(40,40);clear_ctx.clear({3,4,5,6});clear_ctx.render(*s);
+  auto px=[&](int x,int y){return s->pixels()+size_t(y)*s->stride()+size_t(x)*4;};
+  CHECK(px(4,5)[3]==0);CHECK(px(12,12)[3]==255); // clear is confined to its requested rectangle
+
+  s->fill(color::black());context partial(40,40);partial.fill_rect({0,0,40,40},brush::solid(color::red()));
+  partial.invalidate({0,0,5,5});partial.render(*s);
+  CHECK(px(2,2)[2]>200);CHECK(px(20,20)[0]==0&&px(20,20)[1]==0&&px(20,20)[2]==0);
+
+  s->fill(color::white());context rotated(40,40);rotated.translate(20,0);rotated.rotate(0.7853981633974483);
+  path clip;clip.move_to(0,0).line_to(10,0).line_to(10,10).line_to(0,10).close();
+  rotated.clip(clip);rotated.fill_rect({-10,-10,30,30},brush::solid(color::red()));rotated.render(*s);
+  CHECK(px(15,5)[2]>200); // transformed clip includes the rotated lower-left corner
+  CHECK(px(10,15)[0]>200&&px(10,15)[1]>200&&px(10,15)[2]>200); // outside remains white
+}
+
+int main(){ std::printf("CPPUX %s test suite (%s)\n\n", CPPUX_VERSION, CPPUX_OS_NAME); return tl::run(); }
