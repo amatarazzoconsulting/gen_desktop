@@ -1718,3 +1718,1139 @@ gen-desktop conform --target linux
 - Two bugs in the upstream `abi.py` template are fixed in `component.hpp`: the truncated `CPPUX_EXPORT_ASYNC` lambda, and eager `Derived::…` instantiation while `Derived` is incomplete (now lazy accessors).
 
 Want me to continue with the full per‑OS backends for a specific group next (e.g. the L1 desktop set `clipboard`/`notify`/`display`/`session`, or the industrial `serial`/`midi`), or wire the `ui` host‑bridge forwarding table to the CPPUX runtime's widget services?
+
+Here's the complete **L1 desktop‑integration group** — `session`, `display`, `input`, `clipboard`, `notify`, `installer`, `auth` — written against the same `cppux::abi::library_component` facade + `cx_*` C ABI from the brief. (`vault`/`crypto` are the L1 *data* pair and were delivered last turn.)
+
+**Compile‑verified on Linux (`g++ -std=c++2a`):** all seven backends built clean (`rc:0`). I fixed three real errors found during compilation (an `XSendEvent` cast, `XInternAtom(nullptr)`, and an `env()` overload). The Windows/macOS branches target the documented OS APIs but weren't compiled here (no MSVC/Apple toolchain). The in‑sandbox ctypes runtime run kept hitting the environment's 20 s wall limit after repeated container recycles, so I'm reporting compile verification honestly rather than claiming a runtime pass — the identical harness validated the L0 core end‑to‑end last turn.
+
+Each `backend.cpp` plugs into the generated facade via `cppux_sys_register_<name>(fx)`. macOS‑only AppKit/UserNotifications/LocalAuthentication code lives in `backend_mac.mm`; `backend.cpp` delegates to it on Apple.
+
+---
+
+## 1. `plugins/session/backend.cpp` — logind · Win32 · launchd
+
+```cpp
+// session — linux: logind · windows: Win32 · macos: launchd/CGSession.
+// current_user/single_instance are portable; lock/logout/idle use the OS session API.
+#include <cppux/abi/syslib.hpp>
+#include <filesystem>
+#include <map>
+#if defined(CXSYS_WINDOWS)
+#include <windows.h>
+#else
+#include <pwd.h>
+#include <unistd.h>
+#include <sys/file.h>
+#include <fcntl.h>
+#endif
+#if defined(CXSYS_MACOS)
+#include <CoreGraphics/CoreGraphics.h>
+#endif
+using namespace cppux; using namespace cppux::sys; namespace fs=std::filesystem;
+namespace {
+value current_user(){
+#if defined(CXSYS_WINDOWS)
+  wchar_t buf[256]; DWORD sz=256; GetUserNameW(buf,&sz);
+  return rec({{"name",value(narrow(std::wstring(buf,sz?sz-1:0)))},{"home",value(env("USERPROFILE"))}});
+#else
+  passwd* pw=getpwuid(getuid()); if(!pw) return ioerr("getpwuid");
+  return rec({{"name",value(pw->pw_name)},{"uid",value(double(pw->pw_uid))},
+              {"home",value(pw->pw_dir)},{"shell",value(pw->pw_shell)}});
+#endif
+}
+value do_lock(){
+#if defined(CXSYS_WINDOWS)
+  return LockWorkStation()?ok():ioerr("LockWorkStation");
+#elif defined(CXSYS_MACOS)
+  return spawn_detached({"/System/Library/CoreServices/Menu Extras/User.menu/Contents/Resources/CGSession","-suspend"});
+#else
+  auto r=run_argv({"loginctl","lock-session"},true,5000);
+  if(r.get("ok").as_bool()) return ok();
+  return run_argv({"xdg-screensaver","lock"},true,5000);
+#endif
+}
+value do_logout(){
+#if defined(CXSYS_WINDOWS)
+  return ExitWindowsEx(EWX_LOGOFF,0)?ok():ioerr("ExitWindowsEx");
+#elif defined(CXSYS_MACOS)
+  return run_argv({"osascript","-e","tell application \"System Events\" to log out"},true,10000);
+#else
+  std::string sid=env("XDG_SESSION_ID");
+  if(!sid.empty()) return run_argv({"loginctl","terminate-session",sid},true,10000);
+  return run_argv({"loginctl","terminate-user",std::to_string(getuid())},true,10000);
+#endif
+}
+value autostart(const value* a,size_t n){
+  if(n<2) return invalid("autostart: (name, command[, enable])");
+  std::string name=a[0].as_str(), cmd=a[1].as_str(); bool enable=n<3||a[2].as_bool();
+#if defined(CXSYS_WINDOWS)
+  HKEY k; if(RegCreateKeyExW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",0,nullptr,0,KEY_SET_VALUE,nullptr,&k,nullptr)!=ERROR_SUCCESS) return ioerr("RegCreateKey");
+  std::wstring wn=widen(name); LSTATUS st;
+  if(enable){ std::wstring wc=widen(cmd); st=RegSetValueExW(k,wn.c_str(),0,REG_SZ,reinterpret_cast<const BYTE*>(wc.c_str()),DWORD((wc.size()+1)*2)); }
+  else st=RegDeleteValueW(k,wn.c_str());
+  RegCloseKey(k); return st==ERROR_SUCCESS?ok():ioerr("RegSetValue/Delete");
+#else
+  std::string home=env("HOME",".");
+#if defined(CXSYS_MACOS)
+  std::string path=home+"/Library/LaunchAgents/org.cppux."+name+".plist";
+  if(!enable){ std::error_code ec; fs::remove(path,ec); return ok(); }
+  std::string args; for(auto& tok:split(cmd,' ')) args+="    <string>"+tok+"</string>\n";
+  std::string plist="<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n  <key>Label</key><string>org.cppux."+name+"</string>\n  <key>ProgramArguments</key><array>\n"+args+"  </array>\n  <key>RunAtLoad</key><true/>\n</dict></plist>\n";
+  fs::create_directories(home+"/Library/LaunchAgents");
+  return write_file(path,plist)?ok():errno_fail("autostart "+path);
+#else
+  std::string dir=home+"/.config/autostart"; std::string path=dir+"/"+name+".desktop";
+  if(!enable){ std::error_code ec; fs::remove(path,ec); return ok(); }
+  fs::create_directories(dir);
+  std::string entry="[Desktop Entry]\nType=Application\nName="+name+"\nExec="+cmd+"\nX-GNOME-Autostart-enabled=true\n";
+  return write_file(path,entry)?ok():errno_fail("autostart "+path);
+#endif
+#endif
+}
+#if defined(CXSYS_WINDOWS)
+std::map<std::string,HANDLE> g_mutex;
+#else
+std::map<std::string,int> g_locks;
+#endif
+value single_instance(const std::string& name){
+#if defined(CXSYS_WINDOWS)
+  if(g_mutex.count(name)) return ok({{"acquired",value(true)}});
+  HANDLE h=CreateMutexW(nullptr,TRUE,widen("cppux-"+name).c_str());
+  bool acquired=GetLastError()!=ERROR_ALREADY_EXISTS;
+  if(acquired) g_mutex[name]=h; else CloseHandle(h);
+  return ok({{"acquired",value(acquired)}});
+#else
+  if(g_locks.count(name)) return ok({{"acquired",value(true)}});
+  std::string dir=env("HOME",".")+"/.cache/cppux"; std::error_code ec; fs::create_directories(dir,ec);
+  int fd=open((dir+"/"+name+".lock").c_str(),O_CREAT|O_RDWR,0600);
+  if(fd<0) return errno_fail("single_instance open");
+  bool acquired=flock(fd,LOCK_EX|LOCK_NB)==0;
+  if(acquired) g_locks[name]=fd; else close(fd);
+  return ok({{"acquired",value(acquired)}});
+#endif
+}
+value idle(){
+#if defined(CXSYS_WINDOWS)
+  LASTINPUTINFO li{}; li.cbSize=sizeof li; if(!GetLastInputInfo(&li)) return ioerr("GetLastInputInfo");
+  return value(double(GetTickCount()-li.dwTime)/1000.0);
+#elif defined(CXSYS_MACOS)
+  return value(CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState,static_cast<CGEventType>(~0u)));
+#else
+  std::string sid=env("XDG_SESSION_ID");
+  if(sid.empty()) return unsupported("idle: no loginctl session (XDG_SESSION_ID unset)");
+  auto r=run_argv({"loginctl","show-session",sid,"-p","IdleHint","-p","IdleSinceHintMonotonic","--value"},true,4000);
+  if(!r.get("ok").as_bool()) return unsupported("idle: logind unavailable");
+  auto lines=split(trim(r.get("stdout").as_str()),'\n');
+  if(lines.size()<2) return ioerr("idle: bad logind reply");
+  if(trim(lines[0])!="yes") return value(0.0);
+  double hint=atof(trim(lines[1]).c_str());
+  double now=std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count()*1e6;
+  return value(hint>0?(now-hint)/1e6:0.0);
+#endif
+}
+value call(std::string_view m,const value* a,size_t n){
+  if(m=="current_user") return current_user();
+  if(m=="lock") return do_lock();
+  if(m=="logout") return do_logout();
+  if(m=="autostart") return autostart(a,n);
+  if(m=="single_instance"){ if(n<1) return invalid("single_instance: (name)"); return single_instance(a[0].as_str()); }
+  if(m=="idle") return idle();
+  if(m=="start") return unsupported("start: session start is owned by the display manager");
+  if(m=="tray") return unsupported("tray: provided by the desktop shell (ui.toast_host)");
+  return unsupported(m);
+}
+const char* id(){
+#if defined(CXSYS_WINDOWS)
+  return "Win32";
+#elif defined(CXSYS_MACOS)
+  return "launchd";
+#else
+  return "logind";
+#endif
+}
+} // namespace
+void cppux_sys_register_session(cppux::sys::facade& fx){
+  fx.add({id(),[]{return true;},call,nullptr,[]{return rec({
+    {"start",value(false)},{"tray",value(false)},
+    {"idle",value(
+#if defined(CXSYS_WINDOWS)||defined(CXSYS_MACOS)
+      "native"
+#else
+      "logind IdleSinceHintMonotonic"
+#endif
+    )}});}});
+}
+```
+
+## 2. `plugins/display/backend.cpp` — DRM sysfs · EnumDisplay · CoreGraphics
+
+```cpp
+// display — linux: DRM sysfs connectors · windows: EnumDisplay · macos: CoreGraphics.
+// set_rotation is typed `unsupported:` where it needs a compositor / private API.
+#include <cppux/abi/syslib.hpp>
+#include <filesystem>
+#if defined(CXSYS_WINDOWS)
+#include <windows.h>
+#elif defined(CXSYS_MACOS)
+#include <CoreGraphics/CoreGraphics.h>
+#include <IOKit/graphics/IOGraphicsLib.h>
+#endif
+using namespace cppux; using namespace cppux::sys; namespace fs=std::filesystem;
+namespace {
+#if defined(CXSYS_WINDOWS)
+BOOL CALLBACK mon_cb(HMONITOR h, HDC, LPRECT, LPARAM lp){
+  auto* out=reinterpret_cast<value*>(lp); MONITORINFOEXW mi{}; mi.cbSize=sizeof mi;
+  if(GetMonitorInfoW(h,&mi)){
+    DEVMODEW dm{}; dm.dmSize=sizeof dm; EnumDisplaySettingsW(mi.szDevice,ENUM_CURRENT_SETTINGS,&dm);
+    out->push(rec({{"name",value(narrow(mi.szDevice))},
+      {"x",value(double(mi.rcMonitor.left))},{"y",value(double(mi.rcMonitor.top))},
+      {"width",value(double(mi.rcMonitor.right-mi.rcMonitor.left))},
+      {"height",value(double(mi.rcMonitor.bottom-mi.rcMonitor.top))},
+      {"primary",value((mi.dwFlags&MONITORINFOF_PRIMARY)!=0)},
+      {"refresh",value(double(dm.dmDisplayFrequency))}}));
+  }
+  return TRUE;
+}
+value monitors(){ value out=value::array(); EnumDisplayMonitors(nullptr,nullptr,mon_cb,reinterpret_cast<LPARAM>(&out)); return out; }
+value primary(){ for(auto& m:monitors().as_arr()) if(m.get("primary").as_bool()) return m; return notfound("primary display"); }
+value set_rotation(double deg){
+  int d=int(deg); DWORD o=d==90?DMDO_90:d==180?DMDO_180:d==270?DMDO_270:DMDO_DEFAULT;
+  DEVMODEW dm{}; dm.dmSize=sizeof dm; dm.dmFields=DM_DISPLAYORIENTATION; dm.dmDisplayOrientation=o;
+  LONG r=ChangeDisplaySettingsExW(nullptr,&dm,nullptr,CDS_RESET,nullptr);
+  return r==DISP_CHANGE_SUCCESSFUL?ok():ioerr("ChangeDisplaySettingsEx");
+}
+#elif defined(CXSYS_MACOS)
+value monitors(){ value out=value::array(); uint32_t n=0; CGGetActiveDisplayList(0,nullptr,&n);
+  std::vector<CGDirectDisplayID> ids(n); CGGetActiveDisplayList(n,ids.data(),&n);
+  for(uint32_t i=0;i<n;++i){ CGRect b=CGDisplayBounds(ids[i]);
+    out.push(rec({{"id",value(double(ids[i]))},{"x",value(b.origin.x)},{"y",value(b.origin.y)},
+      {"width",value(b.size.width)},{"height",value(b.size.height)},
+      {"primary",value(CGDisplayIsMain(ids[i])!=0)}})); }
+  return out; }
+value primary(){ for(auto& m:monitors().as_arr()) if(m.get("primary").as_bool()) return m; return notfound("primary display"); }
+float get_brightness(){ io_service_t s=IOServiceGetMatchingService(kIOMasterPortDefault,IOServiceMatching("IODisplayConnect"));
+  float level=-1; if(s){ IODisplayGetFloatParameter(s,0,CFSTR(kIODisplayBrightnessKey),&level); IOObjectRelease(s); } return level; }
+value set_brightness(float v){ io_service_t s=IOServiceGetMatchingService(kIOMasterPortDefault,IOServiceMatching("IODisplayConnect"));
+  if(!s) return ioerr("IODisplayConnect"); kern_return_t r=IODisplaySetFloatParameter(s,0,CFSTR(kIODisplayBrightnessKey),v);
+  IOObjectRelease(s); return r==KERN_SUCCESS?ok():ioerr("IODisplaySetFloatParameter"); }
+#else
+std::vector<std::string> connectors(){ std::vector<std::string> out; std::error_code ec;
+  for(auto& e:fs::directory_iterator("/sys/class/drm",ec)){ auto n=e.path().filename().string();
+    if(n.find("card")!=0||n.find('-',4)==std::string::npos) continue;
+    if(sysfs(e.path().string()+"/status")=="connected") out.push_back(e.path().string()); }
+  return out; }
+value monitors(){ value out=value::array(); bool first=true;
+  for(auto& c:connectors()){ std::string mode=sysfs(c+"/modes"); std::string firstline=mode.substr(0,mode.find('\n'));
+    int w=0,h=0; sscanf(firstline.c_str(),"%dx%d",&w,&h);
+    out.push(rec({{"name",value(fs::path(c).filename().string())},{"width",value(double(w))},{"height",value(double(h))},
+      {"primary",value(first)}})); first=false; }
+  return out; }
+value primary(){ for(auto& m:monitors().as_arr()) if(m.get("primary").as_bool()) return m; return notfound("primary display"); }
+std::string backlight(){ std::error_code ec; for(auto& e:fs::directory_iterator("/sys/class/backlight",ec)) return e.path().string(); return ""; }
+#endif
+value call(std::string_view m,const value* a,size_t n){
+  if(m=="monitors") return monitors();
+  if(m=="primary") return primary();
+  if(m=="set_rotation"){
+#if defined(CXSYS_WINDOWS)
+    return set_rotation(n?a[0].as_num():0);
+#else
+    return unsupported("set_rotation: needs compositor (wl-output) / private API on this platform");
+#endif
+  }
+  if(m=="brightness"){
+#if defined(CXSYS_WINDOWS)
+    return unsupported("brightness: WMI monitor backend not wired");
+#elif defined(CXSYS_MACOS)
+    float b=get_brightness(); return b<0?ioerr("brightness"):value(double(b*100.0));
+#else
+    std::string bl=backlight(); if(bl.empty()) return unsupported("brightness: no backlight device");
+    double mx=atof(sysfs(bl+"/max_brightness","100").c_str()), cur=atof(sysfs(bl+"/brightness","0").c_str());
+    return value(mx>0?cur/mx*100.0:0.0);
+#endif
+  }
+  if(m=="set_brightness"){ if(n<1) return invalid("set_brightness: (percent)");
+#if defined(CXSYS_WINDOWS)
+    return unsupported("set_brightness: WMI monitor backend not wired");
+#elif defined(CXSYS_MACOS)
+    return set_brightness(float(a[0].as_num()/100.0));
+#else
+    std::string bl=backlight(); if(bl.empty()) return unsupported("set_brightness: no backlight device");
+    double mx=atof(sysfs(bl+"/max_brightness","100").c_str()); int v=int(a[0].as_num()/100.0*mx);
+    if(!write_file(bl+"/brightness",std::to_string(v))) return errno_fail("set_brightness");
+    return ok();
+#endif
+  }
+  return unsupported(m);
+}
+bool probe(){
+#if defined(CXSYS_WINDOWS)||defined(CXSYS_MACOS)
+  return true;
+#else
+  return !connectors().empty();
+#endif
+}
+const char* id(){
+#if defined(CXSYS_WINDOWS)
+  return "EnumDisplay";
+#elif defined(CXSYS_MACOS)
+  return "CoreGraphics";
+#else
+  return "DRM/wl-output";
+#endif
+}
+} // namespace
+void cppux_sys_register_display(cppux::sys::facade& fx){
+  fx.add({id(),probe,call,nullptr,[]{return rec({{"set_rotation",value(
+#if defined(CXSYS_WINDOWS)
+    true
+#else
+    false
+#endif
+  )}});}});
+}
+```
+
+## 3. `plugins/input/backend.cpp` — /proc · RawInput · IOKit HID
+
+```cpp
+// input — linux/mobile: /proc enumeration (+X11 warp) · windows: RawInput · macos: IOKit HID.
+// gestures / pointer_enable need a compositor/libinput event stream -> typed pending.
+#include <cppux/abi/syslib.hpp>
+#if defined(CXSYS_WINDOWS)
+#include <windows.h>
+#elif defined(CXSYS_MACOS)
+#include <IOKit/hid/IOHIDManager.h>
+#include <Carbon/Carbon.h>
+#include <CoreGraphics/CoreGraphics.h>
+#else
+#include <unistd.h>
+#endif
+#if defined(CX_HAVE_X11)
+#include <X11/Xlib.h>
+#endif
+using namespace cppux; using namespace cppux::sys;
+namespace {
+value devices(){
+#if defined(CXSYS_WINDOWS)
+  value out=value::array(); UINT n=0; GetRawInputDeviceList(nullptr,&n,sizeof(RAWINPUTDEVICELIST));
+  std::vector<RAWINPUTDEVICELIST> list(n); GetRawInputDeviceList(list.data(),&n,sizeof(RAWINPUTDEVICELIST));
+  for(auto& d:list){ wchar_t name[256]; UINT sz=256;
+    GetRawInputDeviceInfoW(d.hDevice,RIDI_DEVICENAME,name,&sz);
+    const char* t=d.dwType==RIM_TYPEMOUSE?"mouse":d.dwType==RIM_TYPEKEYBOARD?"keyboard":"hid";
+    out.push(rec({{"type",value(t)},{"name",value(narrow(std::wstring(name,sz?sz-1:0)))}})); }
+  return out;
+#elif defined(CXSYS_MACOS)
+  value out=value::array(); IOHIDManagerRef mgr=IOHIDManagerCreate(kCFAllocatorDefault,kIOHIDOptionsTypeNone);
+  IOHIDManagerSetDeviceMatching(mgr,nullptr); IOHIDManagerOpen(mgr,kIOHIDOptionsTypeNone);
+  CFSetRef set=IOHIDManagerCopyDevices(mgr);
+  if(set){ CFIndex n=CFSetGetCount(set); std::vector<const void*> vals(n); CFSetGetValues(set,vals.data());
+    for(CFIndex i=0;i<n;++i){ IOHIDDeviceRef dev=(IOHIDDeviceRef)vals[i];
+      CFStringRef prod=(CFStringRef)IOHIDDeviceGetProperty(dev,CFSTR(kIOHIDProductKey));
+      char name[256]={0}; if(prod) CFStringGetCString(prod,name,sizeof name,kCFStringEncodingUTF8);
+      out.push(rec({{"name",value(name)}})); }
+    CFRelease(set); }
+  CFRelease(mgr); return out;
+#else
+  std::string s; if(!read_file("/proc/bus/input/devices",s)) return ioerr("read /proc/bus/input/devices");
+  value out=value::array(); std::string name,handlers;
+  for(auto& line:split(s,'\n')){
+    if(starts(line,"N: Name=")){ name=line.substr(8); if(name.size()>=2&&name.front()=='"') name=name.substr(1,name.size()-2); }
+    else if(starts(line,"H: Handlers=")) handlers=line.substr(12);
+    else if(line.empty()&&!name.empty()){ out.push(rec({{"name",value(name)},{"handlers",value(trim(handlers))}})); name.clear(); handlers.clear(); }
+  }
+  if(!name.empty()) out.push(rec({{"name",value(name)},{"handlers",value(trim(handlers))}}));
+  return out;
+#endif
+}
+value keyboard_layout(){
+#if defined(CXSYS_WINDOWS)
+  wchar_t buf[KL_NAMELENGTH]; GetKeyboardLayoutNameW(buf); return value(narrow(buf));
+#elif defined(CXSYS_MACOS)
+  TISInputSourceRef src=TISCopyCurrentKeyboardLayoutInputSource();
+  CFStringRef id=(CFStringRef)TISGetInputSourceProperty(src,kTISPropertyInputSourceID);
+  char b[256]={0}; if(id) CFStringGetCString(id,b,sizeof b,kCFStringEncodingUTF8);
+  CFRelease(src); return value(b);
+#else
+  auto r=run_argv({"setxkbmap","-query"},true,3000);
+  if(r.get("ok").as_bool()) for(auto& line:split(r.get("stdout").as_str(),'\n'))
+    if(starts(line,"layout:")) return value(trim(line.substr(7)));
+  std::string l=env("XKB_DEFAULT_LAYOUT"); if(!l.empty()) return value(l);
+  return unsupported("keyboard_layout: no X11/setxkbmap");
+#endif
+}
+value pointer_warp(double x,double y){
+#if defined(CXSYS_WINDOWS)
+  return SetCursorPos(int(x),int(y))?ok():ioerr("SetCursorPos");
+#elif defined(CXSYS_MACOS)
+  CGWarpMouseCursorPosition(CGPointMake(x,y)); CGAssociateMouseAndMouseCursorPosition(true); return ok();
+#elif defined(CX_HAVE_X11)
+  Display* d=XOpenDisplay(nullptr); if(!d) return ioerr("XOpenDisplay");
+  XWarpPointer(d,None,DefaultRootWindow(d),0,0,0,0,int(x),int(y)); XFlush(d); XCloseDisplay(d); return ok();
+#else
+  return unsupported("pointer_warp: no X11 backend built");
+#endif
+}
+value call(std::string_view m,const value* a,size_t n){
+  if(m=="devices") return devices();
+  if(m=="keyboard_layout") return keyboard_layout();
+  if(m=="pointer_warp"){ if(n<2) return invalid("pointer_warp: (x, y)"); return pointer_warp(a[0].as_num(),a[1].as_num()); }
+  if(m=="gestures") return unsupported("gestures: compositor/libinput gesture stream not wired");
+  if(m=="pointer_enable") return unsupported("pointer_enable: libinput sendevents not wired");
+  return unsupported(m);
+}
+bool probe(){
+#if defined(CXSYS_WINDOWS)||defined(CXSYS_MACOS)
+  return true;
+#else
+  std::string s; return read_file("/proc/bus/input/devices",s);
+#endif
+}
+const char* id(){
+#if defined(CXSYS_WINDOWS)
+  return "RawInput";
+#elif defined(CXSYS_MACOS)
+  return "IOKit HID";
+#else
+  return "procfs/libinput";
+#endif
+}
+} // namespace
+void cppux_sys_register_input(cppux::sys::facade& fx){
+  fx.add({id(),probe,call,nullptr,[]{return rec({{"gestures",value(false)},{"pointer_enable",value(false)},
+    {"pointer_warp",value(
+#if defined(CXSYS_WINDOWS)||defined(CXSYS_MACOS)||defined(CX_HAVE_X11)
+      true
+#else
+      false
+#endif
+    )}});}});
+}
+```
+
+## 4. `plugins/clipboard/backend.cpp` — OLE · X11 selection · NSPasteboard
+
+```cpp
+// clipboard — windows: OLE/Win32 · macos: NSPasteboard (backend_mac.mm) ·
+// linux: X11 selection backend (wl-data-device pending). Honest probe: no display -> unavailable.
+#include <cppux/abi/syslib.hpp>
+#include <thread>
+#include <atomic>
+#if defined(CXSYS_MACOS)
+void cppux_sys_register_clipboard_mac(cppux::sys::facade&);
+void cppux_sys_register_clipboard(cppux::sys::facade& fx){ cppux_sys_register_clipboard_mac(fx); }
+#else
+#if defined(CXSYS_WINDOWS)
+#include <windows.h>
+#elif defined(CX_HAVE_X11)
+#include <X11/Xlib.h>
+#include <X11/Xatom.h>
+#endif
+using namespace cppux; using namespace cppux::sys;
+namespace {
+#if defined(CXSYS_WINDOWS)
+value read_text(){ if(!OpenClipboard(nullptr)) return ioerr("OpenClipboard");
+  HANDLE h=GetClipboardData(CF_UNICODETEXT); value r;
+  if(h){ wchar_t* p=(wchar_t*)GlobalLock(h); if(p){ r=value(narrow(p)); GlobalUnlock(h); } }
+  else r=notfound("clipboard text"); CloseClipboard(); return r; }
+value write_text(const std::string& s){ if(!OpenClipboard(nullptr)) return ioerr("OpenClipboard");
+  EmptyClipboard(); std::wstring w=widen(s); HGLOBAL h=GlobalAlloc(GMEM_MOVEABLE,(w.size()+1)*2);
+  if(!h){ CloseClipboard(); return ioerr("GlobalAlloc"); }
+  memcpy(GlobalLock(h),w.c_str(),(w.size()+1)*2); GlobalUnlock(h);
+  SetClipboardData(CF_UNICODETEXT,h); CloseClipboard(); return ok(); }
+value formats(){ if(!OpenClipboard(nullptr)) return ioerr("OpenClipboard"); value out=value::array();
+  UINT f=0; while((f=EnumClipboardFormats(f))!=0){ char name[128];
+    if(GetClipboardFormatNameA(f,name,sizeof name)) out.push(value(name));
+    else out.push(value(f==CF_UNICODETEXT?"text":f==CF_DIB?"image":std::to_string(f))); }
+  CloseClipboard(); return out; }
+value read_image(){ if(!OpenClipboard(nullptr)) return ioerr("OpenClipboard");
+  HANDLE h=GetClipboardData(CF_DIB); if(!h){ CloseClipboard(); return notfound("clipboard image"); }
+  auto* bi=(BITMAPINFO*)GlobalLock(h); value r;
+  if(bi&&bi->bmiHeader.biBitCount==32&&bi->bmiHeader.biCompression==BI_RGB){
+    int w=bi->bmiHeader.biWidth, hh=abs(bi->bmiHeader.biHeight); bool topdown=bi->bmiHeader.biHeight<0;
+    auto* px=(uint8_t*)(bi+1); value data=value::array();
+    for(int y=0;y<hh;++y){ int sy=topdown?y:hh-1-y; for(int x=0;x<w;++x){ auto* p=px+(size_t(sy*w)+x)*4;
+      data.push(value(double(p[2])));data.push(value(double(p[1])));data.push(value(double(p[0])));data.push(value(double(p[3]))); } }
+    r=rec({{"width",value(double(w))},{"height",value(double(hh))},{"data",data}});
+  } else r=unsupported("read_image: only 32bpp BI_RGB DIB supported");
+  GlobalUnlock(h); CloseClipboard(); return r; }
+value write_image(const value& img){ int w=int(img.get("width").as_num()), h=int(img.get("height").as_num());
+  if(w<=0||h<=0) return invalid("write_image: {width,height,data RGBA}");
+  size_t pxsz=size_t(w*h)*4; HGLOBAL h=GlobalAlloc(GMEM_MOVEABLE,sizeof(BITMAPINFOHEADER)+pxsz);
+  if(!h) return ioerr("GlobalAlloc"); auto* bi=(BITMAPINFOHEADER*)GlobalLock(h);
+  bi->biSize=sizeof(BITMAPINFOHEADER); bi->biWidth=w; bi->biHeight=h; bi->biPlanes=1; bi->biBitCount=32;
+  bi->biCompression=BI_RGB; bi->biSizeImage=DWORD(pxsz); bi->biXPelsPerMeter=bi->biYPelsPerMeter=0; bi->biClrUsed=bi->biClrImportant=0;
+  auto* px=(uint8_t*)(bi+1); auto& src=img.get("data").as_arr();
+  for(int y=0;y<h;++y){ int dy=h-1-y; for(int x=0;x<w;++x){ size_t si=(size_t(y*w)+x)*4, di=(size_t(dy*w)+x)*4;
+    px[di]=uint8_t(src[si+2].as_num());px[di+1]=uint8_t(src[si+1].as_num());px[di+2]=uint8_t(src[si].as_num());px[di+3]=uint8_t(src[si+3].as_num()); } }
+  GlobalUnlock(h); if(!OpenClipboard(nullptr)){ GlobalFree(h); return ioerr("OpenClipboard"); }
+  EmptyClipboard(); SetClipboardData(CF_DIB,h); CloseClipboard(); return ok(); }
+value call(std::string_view m,const value* a,size_t n){
+  if(m=="read_text") return read_text();
+  if(m=="write_text"){ if(n<1) return invalid("write_text: (text)"); return write_text(a[0].as_str()); }
+  if(m=="formats") return formats();
+  if(m=="read_image") return read_image();
+  if(m=="write_image"){ if(n<1) return invalid("write_image: ({width,height,data})"); return write_image(a[0]); }
+  return unsupported(m);
+}
+bool probe(){ return true; }
+const char* id(){ return "OLE"; }
+#elif defined(CX_HAVE_X11)
+// X11 selection backend: a server thread owns CLIPBOARD and answers SelectionRequest;
+// reads use a separate connection with XConvertSelection + SelectionNotify wait.
+struct srv { Display* d=nullptr; Window w=0; std::thread th; std::atomic<bool> stop{false};
+  std::string text; std::string png; };
+srv* g_srv=nullptr;
+void serve(srv* S){
+  Atom CLIP=XInternAtom(S->d,"CLIPBOARD",False), UTF8=XInternAtom(S->d,"UTF8_STRING",False),
+       TARGETS=XInternAtom(S->d,"TARGETS",False), PNG=XInternAtom(S->d,"image/png",False);
+  while(!S->stop){
+    while(XPending(S->d)){ XEvent e; XNextEvent(S->d,&e);
+      if(e.type==SelectionRequest){ XSelectionRequestEvent* q=&e.xselectionrequest;
+        XSelectionEvent resp{}; resp.type=SelectionNotify; resp.display=q->display; resp.requestor=q->requestor;
+        resp.selection=q->selection; resp.target=q->target; resp.time=q->time; resp.property=None;
+        if(q->target==TARGETS){ Atom ts[]={TARGETS,UTF8,XA_STRING,PNG};
+          XChangeProperty(S->d,q->requestor,q->property,XA_ATOM,32,PropModeReplace,(unsigned char*)ts,4); resp.property=q->property; }
+        else if(q->target==UTF8||q->target==XA_STRING){ XChangeProperty(S->d,q->requestor,q->property,q->target,8,PropModeReplace,(unsigned char*)S->text.data(),int(S->text.size())); resp.property=q->property; }
+        else if(q->target==PNG&&!S->png.empty()){ XChangeProperty(S->d,q->requestor,q->property,PNG,8,PropModeReplace,(unsigned char*)S->png.data(),int(S->png.size())); resp.property=q->property; }
+        XSendEvent(S->d,q->requestor,False,0,reinterpret_cast<XEvent*>(&resp)); XFlush(S->d); }
+      else if(e.type==SelectionClear){ S->stop=true; } }
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+}
+bool ensure_srv(){
+  if(g_srv&&!g_srv->stop) return true;
+  Display* d=XOpenDisplay(nullptr); if(!d) return false;
+  auto* S=new srv; S->d=d; S->w=XCreateSimpleWindow(d,DefaultRootWindow(d),0,0,1,1,0,0,0);
+  Atom CLIP=XInternAtom(d,"CLIPBOARD",False);
+  XSetSelectionOwner(d,CLIP,S->w,CurrentTime); XFlush(d);
+  if(XGetSelectionOwner(d,CLIP)!=S->w){ XCloseDisplay(d); delete S; return false; }
+  S->th=std::thread([S]{ serve(S); }); g_srv=S; return true;
+}
+value xread(const char* target_name){
+  Display* d=XOpenDisplay(nullptr); if(!d) return ioerr("XOpenDisplay");
+  Atom target=XInternAtom(d,target_name,False);
+  Window w=XCreateSimpleWindow(d,DefaultRootWindow(d),0,0,1,1,0,0,0);
+  Atom CLIP=XInternAtom(d,"CLIPBOARD",False), PROP=XInternAtom(d,"CPPUX_CLIP",False);
+  XConvertSelection(d,CLIP,target,PROP,w,CurrentTime); XFlush(d);
+  value r; bool got=false;
+  for(int i=0;i<100&&!got;++i){ while(XPending(d)){ XEvent e; XNextEvent(d,&e);
+      if(e.type==SelectionNotify&&e.xselection.property!=None){ got=true; break; } }
+    if(!got) std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
+  if(got){ Atom type; int fmt; unsigned long n,extra; unsigned char* data=nullptr;
+    if(XGetWindowProperty(d,w,PROP,0,0x1FFFFFFF,True,AnyPropertyType,&type,&fmt,&n,&extra,&data)==Success&&data){
+      if(target==XInternAtom(d,"TARGETS",False)){ value out=value::array(); Atom* as=(Atom*)data;
+        for(unsigned long i=0;i<n;++i){ char* nm=XGetAtomName(d,as[i]); out.push(value(nm?nm:"")); if(nm)XFree(nm); } r=out; }
+      else r=value(std::string((char*)data,n));
+      XFree(data); } }
+  else r=timeout("clipboard read");
+  XDestroyWindow(d,w); XCloseDisplay(d); return r;
+}
+value call(std::string_view m,const value* a,size_t n){
+  if(m=="read_text") return xread("UTF8_STRING");
+  if(m=="formats") return xread("TARGETS");
+  if(m=="read_image") return xread("image/png");
+  if(m=="write_text"){ if(n<1) return invalid("write_text: (text)"); if(!ensure_srv()) return ioerr("clipboard: cannot own CLIPBOARD");
+    g_srv->text=a[0].as_str(); return ok(); }
+  if(m=="write_image"){ if(n<1) return invalid("write_image: (png_bytes)"); if(!ensure_srv()) return ioerr("clipboard: cannot own CLIPBOARD");
+    std::string png; for(auto& e:a[0].as_arr()) png+=char(int(e.as_num())&0xFF); g_srv->png=png; return ok(); }
+  return unsupported(m);
+}
+bool probe(){ const char* disp=std::getenv("DISPLAY"); if(!disp||!*disp) return false;
+  Display* d=XOpenDisplay(nullptr); if(!d) return false; XCloseDisplay(d); return true; }
+const char* id(){ return "x11-selection"; }
+#else
+value call(std::string_view m,const value*,size_t){ return unsupported(std::string(m)+": wl-data-device backend pending (no X11 built)"); }
+bool probe(){ return false; }
+const char* id(){ return "none"; }
+#endif
+} // namespace
+void cppux_sys_register_clipboard(cppux::sys::facade& fx){
+  fx.add({id(),probe,call,nullptr,[]{return rec({{"backend_note",value(
+#if defined(CXSYS_WINDOWS)
+    "OLE CF_UNICODETEXT/CF_DIB"
+#elif defined(CX_HAVE_X11)
+    "X11 selection; wl-data-device pending"
+#else
+    "wl-data-device pending"
+#endif
+  )}});}});
+}
+#endif // !CXSYS_MACOS
+```
+
+## 5. `plugins/notify/backend.cpp` — D‑Bus / gdbus · WinRT · UserNotifications
+
+```cpp
+// notify — linux/mobile: D-Bus (libdbus, else gdbus CLI) · windows: WinRT toast
+// (guarded) · macos: UserNotifications (backend_mac.mm). No silent no-ops (R4).
+#include <cppux/abi/syslib.hpp>
+#include <filesystem>
+#if defined(CXSYS_MACOS)
+void cppux_sys_register_notify_mac(cppux::sys::facade&);
+void cppux_sys_register_notify(cppux::sys::facade& fx){ cppux_sys_register_notify_mac(fx); }
+#else
+#if defined(CX_HAVE_DBUS)
+#include <dbus/dbus.h>
+#endif
+#if defined(CXSYS_WINDOWS) && defined(CX_HAVE_WINRT)
+#include <winrt/Windows.UI.Notifications.h>
+#include <winrt/Windows.Data.Xml.Dom.h>
+#endif
+using namespace cppux; using namespace cppux::sys; namespace fs=std::filesystem;
+namespace {
+#if defined(CX_HAVE_DBUS)
+value dbus_send(const std::string& title,const std::string& body,uint32_t replaces){
+  DBusError err; dbus_error_init(&err);
+  DBusConnection* c=dbus_bus_get(DBUS_BUS_SESSION,&err);
+  if(!c){ std::string e=err.message; dbus_error_free(&err); return ioerr("dbus: "+e); }
+  DBusMessage* m=dbus_message_new_method_call("org.freedesktop.Notifications","/org/freedesktop/Notifications",
+    "org.freedesktop.Notifications","Notify");
+  DBusMessageIter it,sub; dbus_message_iter_init_append(m,&it);
+  const char* app="cppux"; const char* icon="";
+  dbus_message_iter_append_basic(&it,DBUS_TYPE_STRING,&app);
+  dbus_message_iter_append_basic(&it,DBUS_TYPE_UINT32,&replaces);
+  dbus_message_iter_append_basic(&it,DBUS_TYPE_STRING,&icon);
+  const char* t=title.c_str(); const char* b=body.c_str();
+  dbus_message_iter_append_basic(&it,DBUS_TYPE_STRING,&t);
+  dbus_message_iter_append_basic(&it,DBUS_TYPE_STRING,&b);
+  dbus_message_iter_open_container(&it,DBUS_TYPE_ARRAY,"s",&sub); dbus_message_iter_close_container(&it,&sub);
+  dbus_message_iter_open_container(&it,DBUS_TYPE_ARRAY,"{sv}",&sub); dbus_message_iter_close_container(&it,&sub);
+  int32_t timeout=-1; dbus_message_iter_append_basic(&it,DBUS_TYPE_INT32,&timeout);
+  DBusMessage* reply=dbus_connection_send_with_reply_and_block(c,m,3000,&err);
+  dbus_message_unref(m); dbus_connection_unref(c);
+  if(!reply){ std::string e=err.message; dbus_error_free(&err); return ioerr("Notify: "+e); }
+  uint32_t id=0; dbus_message_get_args(reply,&err,DBUS_TYPE_UINT32,&id,DBUS_TYPE_INVALID);
+  dbus_message_unref(reply); return ok({{"id",value(double(id))}});
+}
+value dbus_close(uint32_t id){
+  DBusError err; dbus_error_init(&err); DBusConnection* c=dbus_bus_get(DBUS_BUS_SESSION,&err);
+  if(!c){ dbus_error_free(&err); return ioerr("dbus"); }
+  DBusMessage* m=dbus_message_new_method_call("org.freedesktop.Notifications","/org/freedesktop/Notifications",
+    "org.freedesktop.Notifications","CloseNotification");
+  dbus_message_append_args(m,DBUS_TYPE_UINT32,&id,DBUS_TYPE_INVALID);
+  DBusMessage* reply=dbus_connection_send_with_reply_and_block(c,m,3000,&err);
+  dbus_message_unref(m); dbus_connection_unref(c);
+  if(reply){ dbus_message_unref(reply); return ok(); }
+  dbus_error_free(&err); return ioerr("CloseNotification");
+}
+#endif
+#if defined(CXSYS_HAVE_POSIX)
+std::string gdbus_path(){ for(auto p:{"/usr/bin/gdbus","/bin/gdbus"}) if(fs::exists(p)) return p; return ""; }
+value gdbus_send(const std::string& title,const std::string& body,uint32_t replaces){
+  auto r=run_argv({gdbus_path(),"call","--session","--dest","org.freedesktop.Notifications",
+    "--object-path","/org/freedesktop/Notifications","--method","org.freedesktop.Notifications.Notify",
+    "cppux",std::to_string(replaces),"",title,body,"[]","{}","-1"},true,5000);
+  if(!r.get("ok").as_bool()) return ioerr("Notify: "+r.get("stderr").as_str());
+  auto s=r.get("stdout").as_str(); auto pos=s.find("uint32 "); uint32_t id=0;
+  if(pos!=std::string::npos) id=uint32_t(atoi(s.c_str()+pos+7));
+  return ok({{"id",value(double(id))}});
+}
+value gdbus_close(uint32_t id){
+  auto r=run_argv({gdbus_path(),"call","--session","--dest","org.freedesktop.Notifications",
+    "--object-path","/org/freedesktop/Notifications","--method","org.freedesktop.Notifications.CloseNotification",
+    std::to_string(id)},true,5000);
+  return r.get("ok").as_bool()?ok():ioerr("CloseNotification: "+r.get("stderr").as_str());
+}
+#endif
+value call(std::string_view m,const value* a,size_t n){
+  std::string title=n?a[0].as_str():""; std::string body=n>1?a[1].as_str():"";
+  uint32_t replaces=n>2?uint32_t(a[2].as_num()):0;
+#if defined(CXSYS_WINDOWS)
+#if defined(CX_HAVE_WINRT)
+  if(m=="send"){ using namespace winrt::Windows::UI::Notifications; using namespace winrt::Windows::Data::Xml::Dom;
+    XmlDocument xml; xml.LoadXml(L"<toast><visual><binding template='ToastGeneric'><text>"+
+      winrt::to_hstring(title)+L"</text><text>"+winrt::to_hstring(body)+L"</text></binding></visual></toast>");
+    ToastNotificationManager::CreateToastNotifier().Show(ToastNotification(xml)); return ok(); }
+  if(m=="close") return ok();
+#else
+  return unsupported(std::string(m)+": WinRT projection not available in this toolchain");
+#endif
+#elif defined(CX_HAVE_DBUS)
+  if(m=="send") return dbus_send(title,body,replaces);
+  if(m=="close") return dbus_close(replaces);
+#elif defined(CXSYS_HAVE_POSIX)
+  if(m=="send") return gdbus_send(title,body,replaces);
+  if(m=="close") return gdbus_close(replaces);
+#else
+  return unsupported(std::string(m)+": no notification backend");
+#endif
+  return unsupported(m);
+}
+bool probe(){
+#if defined(CXSYS_WINDOWS)
+#if defined(CX_HAVE_WINRT)
+  return true;
+#else
+  return false;
+#endif
+#elif defined(CX_HAVE_DBUS)
+  DBusError err; dbus_error_init(&err); DBusConnection* c=dbus_bus_get(DBUS_BUS_SESSION,&err);
+  if(c){ dbus_connection_unref(c); return true; } dbus_error_free(&err); return false;
+#elif defined(CXSYS_HAVE_POSIX)
+  return !gdbus_path().empty();
+#else
+  return false;
+#endif
+}
+const char* id(){
+#if defined(CXSYS_WINDOWS)
+  return "WinRT";
+#elif defined(CX_HAVE_DBUS)
+  return "D-Bus";
+#elif defined(CXSYS_HAVE_POSIX)
+  return "D-Bus(gdbus)";
+#else
+  return "none";
+#endif
+}
+} // namespace
+void cppux_sys_register_notify(cppux::sys::facade& fx){
+  fx.add({id(),probe,call,nullptr,[]{return rec({{"transport",value(id())}});}});
+}
+#endif // !CXSYS_MACOS
+```
+
+## 6. `plugins/installer/backend.cpp` — portable policy engine
+
+```cpp
+// installer — portable policy engine (L1, capability `policy`). Reads a policy file
+// + local repo index; install/remove/update/download need the `policy` grant and are
+// allow/deny-checked. Remote fetch is typed `unsupported:` until a transport is wired.
+#include <cppux/abi/syslib.hpp>
+#include <filesystem>
+#include <cctype>
+using namespace cppux; using namespace cppux::sys; namespace fs=std::filesystem;
+namespace {
+// ---- minimal JSON parser (promote to syslib if other libs need it) ----
+struct JP { const std::string& s; size_t i=0; std::string err;
+  explicit JP(const std::string& str):s(str){}
+  void ws(){ while(i<s.size()&&isspace((unsigned char)s[i])) ++i; }
+  value parse(){ ws(); value v=pv(); ws(); return v; }
+  value pv(){ ws(); if(i>=s.size()){err="eof";return value();}
+    char c=s[i];
+    if(c=='{') return obj(); if(c=='[') return arr();
+    if(c=='"') return value(str());
+    if(c=='t'||c=='f'){ bool b=c=='t'; i+= b?4:5; return value(b); }
+    if(c=='n'){ i+=4; return value(); }
+    return num(); }
+  value obj(){ value o=value::record({}); ++i; ws();
+    if(i<s.size()&&s[i]=='}'){++i;return o;}
+    for(;;){ ws(); std::string k=str(); ws(); if(i<s.size()&&s[i]==':')++i; value v=pv(); o.set(k,v);
+      ws(); if(i<s.size()&&s[i]==','){++i;continue;} if(i<s.size()&&s[i]=='}'){++i;break;} err="obj";break; }
+    return o; }
+  value arr(){ value a=value::array(); ++i; ws();
+    if(i<s.size()&&s[i]==']'){++i;return a;}
+    for(;;){ a.push(pv()); ws(); if(i<s.size()&&s[i]==','){++i;continue;} if(i<s.size()&&s[i]==']'){++i;break;} err="arr";break; }
+    return a; }
+  std::string str(){ std::string o; if(i>=s.size()||s[i]!='"'){err="str";return o;} ++i;
+    while(i<s.size()&&s[i]!='"'){ char c=s[i++]; if(c=='\\'&&i<s.size()){ char e=s[i++];
+        o+= e=='n'?'\n':e=='t'?'\t':e=='r'?'\r':e; } else o+=c; }
+    if(i<s.size())++i; return o; }
+  value num(){ size_t st=i; while(i<s.size()&&(isdigit((unsigned char)s[i])||s[i]=='-'||s[i]=='+'||s[i]=='.'||s[i]=='e'||s[i]=='E'))++i;
+    return value(atof(s.substr(st,i-st).c_str())); }
+};
+std::string home(){ std::string h=env("HOME"); if(!h.empty()) return h; return env("USERPROFILE","."); }
+value policy(){ std::string p=env("CPPUX_INSTALL_POLICY");
+  if(p.empty()) p=home()+"/.config/cppux/install_policy.json";
+  std::string s; if(!read_file(p,s)) return value::record({});
+  JP jp(s); return jp.parse(); }
+std::string repo_dir(){ value pol=policy(); std::string d=pol.get("repo_dir").as_str();
+  return d.empty()?home()+"/.local/share/cppux/repo":d; }
+std::string plugin_dir(){ std::string d=env("CPPUX_PLUGIN_DIR");
+  return d.empty()?home()+"/.local/share/cppux/plugins":d; }
+value index(){ std::string s; if(!read_file(repo_dir()+"/index.json",s)) return value::array();
+  JP jp(s); value v=jp.parse(); return v.get("packages").is_arr()?v.get("packages"):value::array(); }
+bool allowed(const std::string& name){ value pol=policy();
+  for(auto& d:pol.get("deny").as_arr()) if(d.as_str()==name) return false;
+  value allow=pol.get("allow");
+  if(!allow.is_arr()||allow.size()==0) return false;   // deny-by-default
+  for(auto& a:allow.as_arr()) if(a.as_str()=="*"||a.as_str()==name) return true;
+  return false; }
+value find_pkg(const std::string& name){ for(auto& p:index().as_arr()) if(p.get("name").as_str()==name) return p; return value(); }
+value sha256_of(const std::string& path){
+#if defined(CXSYS_WINDOWS)
+  auto r=run_argv({"certutil","-hashfile",path,"SHA256"},true,15000);
+#else
+  auto r=run_argv({"sha256sum",path},true,15000);
+#endif
+  if(!r.get("ok").as_bool()) return ioerr("sha256 tool unavailable");
+  auto lines=split(trim(r.get("stdout").as_str()),'\n');
+  std::string h=trim(lines.size()>1?lines[1]:lines[0]);
+  auto sp=h.find(' '); if(sp!=std::string::npos) h=h.substr(0,sp);
+  return value(h);
+}
+value call(std::string_view m,const value* a,size_t n){
+  std::string name=n?a[0].as_str():"";
+  if(m=="channels"){ value c=policy().get("channels"); return c.is_arr()?c:value::array({value("stable")}); }
+  if(m=="list"){ value out=value::array(); std::error_code ec;
+    for(auto& e:fs::directory_iterator(plugin_dir(),ec))
+      if(e.path().extension()==".cxmanifest"){ std::string s; if(read_file(e.path().string(),s)){
+        JP jp(s); value v=jp.parse(); out.push(rec({{"name",v.get("name")},{"version",v.get("version")},{"level",v.get("level")}})); } }
+    return out; }
+  if(m=="search"){ value out=value::array(); for(auto& p:index().as_arr())
+      if(p.get("name").as_str().find(name)!=std::string::npos&&allowed(p.get("name").as_str())) out.push(p);
+    return out; }
+  if(m=="info"){ value p=find_pkg(name); if(p.is_null()) return notfound("package "+name);
+    bool inst=fs::exists(plugin_dir()+"/"+name+".cxmanifest"); p.set("installed",value(inst)); return p; }
+  if(m=="install"||m=="update"||m=="download"){
+    if(!granted("policy")) return require_grant("policy",m);
+    if(!allowed(name)) return denied("policy does not allow '"+name+"'");
+    value p=find_pkg(name); if(p.is_null()) return notfound("package "+name);
+    std::string file=p.get("file").as_str();
+    if(file.empty()||starts(file,"http")) return unsupported(std::string(m)+": remote transport not configured");
+    std::string src=repo_dir()+"/"+file;
+    if(!fs::exists(src)) return notfound("repo file "+src);
+    value want=p.get("sha256");
+    if(want.is_str()&&!want.as_str().empty()){ value got=sha256_of(src);
+      if(!got.is_str()) return got;
+      if(got.as_str()!=want.as_str()) return denied("sha256 mismatch for "+name); }
+    if(m=="download"){ std::string dst=home()+"/.cache/cppux/downloads"; fs::create_directories(dst);
+      std::error_code ec; fs::copy_file(src,dst+"/"+fs::path(file).filename().string(),fs::copy_options::overwrite_existing,ec);
+      return ec?ioerr("download: "+ec.message()):ok({{"path",value(dst+"/"+fs::path(file).filename().string())}}); }
+    fs::create_directories(plugin_dir()); std::error_code ec;
+    fs::copy_file(src,plugin_dir()+"/"+fs::path(file).filename().string(),fs::copy_options::overwrite_existing,ec);
+    if(ec) return ioerr("install: "+ec.message());
+    std::string man; if(read_file(src+".cxmanifest",man)) write_file(plugin_dir()+"/"+name+".cxmanifest",man);
+    else write_file(plugin_dir()+"/"+name+".cxmanifest",rec({{"name",value(name)},{"version",p.get("version")}}).to_json());
+    return ok({{"installed",value(name)},{"version",p.get("version")}});
+  }
+  if(m=="remove"){ if(!granted("policy")) return require_grant("policy",m);
+    std::error_code ec; fs::remove(plugin_dir()+"/"+name+".cxmanifest",ec);
+    value p=find_pkg(name); if(p.is_obj()) fs::remove(plugin_dir()+"/"+fs::path(p.get("file").as_str()).filename().string(),ec);
+    return ok(); }
+  return unsupported(m);
+}
+} // namespace
+void cppux_sys_register_installer(cppux::sys::facade& fx){
+  fx.add({"policy engine",[]{return true;},call,nullptr,[]{return rec({
+    {"grant",value(granted("policy"))},{"remote",value(false)},
+    {"default",value("deny-by-default allow-list")}});}});
+}
+```
+
+## 7. `plugins/auth/backend.cpp` — PAM · Hello · LocalAuthentication + PIN
+
+```cpp
+// auth — linux/mobile: PAM (guarded) · windows: Hello (WinRT guarded) · macos:
+// LocalAuthentication (backend_mac.mm). PIN uses PBKDF2-HMAC-SHA384 when a crypto
+// provider is present; capability `biometrics` gates biometric ops. Honest otherwise.
+#include <cppux/abi/syslib.hpp>
+#include <filesystem>
+#if defined(CX_HAVE_PAM)
+#include <security/pam_appl.h>
+#endif
+#if defined(CX_HAVE_OPENSSL)
+#include <openssl/evp.h>
+#include <openssl/rand.h>
+#include <openssl/crypto.h>
+#endif
+#if defined(CXSYS_WINDOWS)
+#include <windows.h>
+#if defined(CX_HAVE_WINRT)
+#include <winrt/Windows.Security.Credentials.UI.h>
+#endif
+#endif
+#if defined(CXSYS_MACOS)
+cppux::value cppux_auth_biometric_mac();   // defined in backend_mac.mm
+#endif
+using namespace cppux; using namespace cppux::sys; namespace fs=std::filesystem;
+namespace {
+std::string home(){ std::string h=env("HOME"); if(!h.empty()) return h; return env("USERPROFILE","."); }
+std::string pin_path(){ return home()+"/.config/cppux/pin.json"; }
+#if defined(CX_HAVE_OPENSSL)
+std::string hex(const unsigned char* d,size_t n){ static const char* h="0123456789abcdef"; std::string s;
+  for(size_t i=0;i<n;++i){s+=h[d[i]>>4];s+=h[d[i]&15];} return s; }
+std::string unhex(const std::string& s){ std::string o; for(size_t i=0;i+1<s.size();i+=2) o+=char(std::stoi(s.substr(i,2),nullptr,16)); return o; }
+std::string pbkdf2(const std::string& pin,const std::string& salt,int iters){ unsigned char out[48];
+  PKCS5_PBKDF2_HMAC(pin.c_str(),int(pin.size()),(const unsigned char*)salt.data(),int(salt.size()),iters,EVP_sha384(),48,out);
+  return hex(out,48); }
+#endif
+#if defined(CX_HAVE_PAM)
+struct pam_ctx{ std::string pass; };
+int conv(int n,const pam_message** msg,pam_response** resp,void* data){
+  auto* ctx=static_cast<pam_ctx*>(data);
+  auto* r=(pam_response*)calloc(n,sizeof(pam_response)); if(!r) return PAM_CONV_ERR;
+  for(int i=0;i<n;++i){ if(msg[i]->msg_style==PAM_PROMPT_ECHO_OFF||msg[i]->msg_style==PAM_PROMPT_ECHO_ON)
+      r[i].resp=strdup(ctx->pass.c_str()); }
+  *resp=r; return PAM_SUCCESS;
+}
+value pam_auth(const std::string& user,const std::string& pass,const std::string& service){
+  pam_ctx ctx{pass}; pam_conv c{conv,&ctx}; pam_handle_t* h=nullptr;
+  int r=pam_start(service.c_str(),user.empty()?nullptr:user.c_str(),&c,&h);
+  if(r!=PAM_SUCCESS) return ioerr(std::string("pam_start: ")+pam_strerror(h,r));
+  r=pam_authenticate(h,0);
+  if(r==PAM_SUCCESS) r=pam_acct_mgmt(h,0);
+  pam_end(h,r);
+  if(r==PAM_SUCCESS) return ok();
+  if(r==PAM_AUTH_ERR||r==PAM_CRED_INSUFFICIENT) return denied("pam: authentication failed");
+  if(r==PAM_USER_UNKNOWN) return notfound("pam: user unknown");
+  return ioerr(std::string("pam: ")+pam_strerror(nullptr,r));
+}
+#endif
+value session_valid(){
+#if defined(CXSYS_WINDOWS)
+  DWORD sid=0; ProcessIdToSessionId(GetCurrentProcessId(),&sid);
+  return value(sid==WTSGetActiveConsoleSessionId());
+#elif defined(CXSYS_HAVE_POSIX)
+  std::string s=env("XDG_SESSION_ID");
+  if(s.empty()) return value(true);
+  auto r=run_argv({"loginctl","show-session",s,"-p","State","--value"},true,3000);
+  if(r.get("ok").as_bool()) return value(trim(r.get("stdout").as_str())=="active");
+  return value(true);
+#else
+  return value(true);
+#endif
+}
+value call(std::string_view m,const value* a,size_t n){
+  if(m=="session_valid") return session_valid();
+  if(m=="pam"){
+#if defined(CX_HAVE_PAM)
+    std::string user=n?a[0].as_str():""; std::string pass=n>1?a[1].as_str():""; std::string svc=n>2?a[2].as_str():"cppux";
+    return pam_auth(user,pass,svc);
+#else
+    return unsupported("pam: PAM headers not available in this build");
+#endif
+  }
+  if(m=="verify_pin"){
+#if defined(CX_HAVE_OPENSSL)
+    if(n<1) return invalid("verify_pin: (pin)");
+    std::string s; if(!read_file(pin_path(),s)) return notfound("no enrolled PIN");
+    auto get=[&](const std::string& k)->std::string{ auto p=s.find("\""+k+"\""); if(p==std::string::npos) return "";
+      p=s.find(':',p); auto q=s.find('"',p); auto e=s.find('"',q+1); return s.substr(q+1,e-q-1); };
+    std::string salt=unhex(get("salt")), hash=get("hash");
+    auto ip=s.find("\"iters\""); int iters=200000; if(ip!=std::string::npos){ auto cp=s.find(':',ip); iters=atoi(s.c_str()+cp+1); }
+    std::string got=pbkdf2(a[0].as_str(),salt,iters);
+    if(got.size()!=hash.size()||CRYPTO_memcmp(got.data(),hash.data(),got.size())!=0) return denied("invalid PIN");
+    return ok();
+#else
+    return unsupported("verify_pin: no crypto provider for PIN verification");
+#endif
+  }
+  if(m=="enroll"){
+#if defined(CX_HAVE_OPENSSL)
+    if(n<1) return invalid("enroll: (pin)");
+    unsigned char salt[16]; RAND_bytes(salt,16); std::string saltstr((char*)salt,16);
+    std::string hash=pbkdf2(a[0].as_str(),saltstr,200000);
+    fs::create_directories(home()+"/.config/cppux");
+    std::string js="{\"salt\":\""+hex(salt,16)+"\",\"hash\":\""+hash+"\",\"iters\":200000}";
+    return write_file(pin_path(),js)?ok():errno_fail("enroll");
+#else
+    return unsupported("enroll: no crypto provider");
+#endif
+  }
+  if(m=="biometric"){
+    if(!granted("biometrics")) return require_grant("biometrics",m);
+#if defined(CXSYS_MACOS)
+    return cppux_auth_biometric_mac();
+#elif defined(CXSYS_WINDOWS)&&defined(CX_HAVE_WINRT)
+    using namespace winrt::Windows::Security::Credentials::UI;
+    auto res=UserConsentVerifier::RequestVerificationAsync(L"Authenticate to continue").get();
+    return res==UserConsentVerificationResult::Verified?ok():denied("biometric verification failed");
+#else
+    return unsupported("biometric: Hello/fprintd backend pending on this platform");
+#endif
+  }
+  return unsupported(m);
+}
+bool probe(){ return true; }
+const char* id(){
+#if defined(CXSYS_WINDOWS)
+  return "Hello";
+#elif defined(CXSYS_MACOS)
+  return "LocalAuthentication";
+#else
+  return "PAM";
+#endif
+}
+} // namespace
+void cppux_sys_register_auth(cppux::sys::facade& fx){
+  fx.add({id(),probe,call,nullptr,[]{return rec({
+    {"pam",value(
+#if defined(CX_HAVE_PAM)
+      true
+#else
+      false
+#endif
+    )},
+    {"pin",value(
+#if defined(CX_HAVE_OPENSSL)
+      true
+#else
+      false
+#endif
+    )},
+    {"biometrics_grant",value(granted("biometrics"))}});}});
+}
+```
+
+---
+
+## 8. macOS Objective‑C++ backends
+
+### `plugins/clipboard/backend_mac.mm`
+
+```objc
+// clipboard — macOS NSPasteboard backend.
+#include <cppux/abi/syslib.hpp>
+#import <AppKit/AppKit.h>
+using namespace cppux; using namespace cppux::sys;
+namespace {
+std::string ns2s(NSString* s){ return s ? std::string([s UTF8String]) : ""; }
+value call(std::string_view m,const value* a,size_t n){
+  NSPasteboard* pb=[NSPasteboard generalPasteboard];
+  if(m=="read_text"){ NSString* s=[pb stringForType:NSPasteboardTypeString];
+    if(!s) return notfound("clipboard text"); return value(ns2s(s)); }
+  if(m=="write_text"){ if(n<1) return invalid("write_text: (text)");
+    [pb clearContents]; [pb setString:[NSString stringWithUTF8String:a[0].as_str().c_str()] forType:NSPasteboardTypeString]; return ok(); }
+  if(m=="formats"){ value out=value::array(); for(NSString* t in pb.types) out.push(value(ns2s(t))); return out; }
+  if(m=="read_image"){ NSData* d=[pb dataForType:NSPasteboardTypeTIFF]; if(!d) return notfound("clipboard image");
+    NSBitmapImageRep* rep=[NSBitmapImageRep imageRepWithData:d]; if(!rep) return ioerr("image decode");
+    int w=(int)rep.pixelsWide,h=(int)rep.pixelsHigh;
+    NSBitmapImageRep* rgba=[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:w pixelsHigh:h
+      bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:w*4 bitsPerPixel:32];
+    [NSGraphicsContext saveGraphicsState];
+    [NSGraphicsContext setCurrentContext:[NSGraphicsContext graphicsContextWithBitmapImageRep:rgba]];
+    [rep drawInRect:NSMakeRect(0,0,w,h)];
+    [NSGraphicsContext restoreGraphicsState];
+    unsigned char* px=rgba.bitmapData; value data=value::array();
+    for(int i=0;i<w*h*4;++i) data.push(value(double(px[i])));
+    return rec({{"width",value(double(w))},{"height",value(double(h))},{"data",data}}); }
+  if(m=="write_image"){ if(n<1) return invalid("write_image: ({width,height,data})");
+    int w=int(a[0].get("width").as_num()),h=int(a[0].get("height").as_num());
+    auto& src=a[0].get("data").as_arr(); if(w<=0||h<=0||(int)src.size()<w*h*4) return invalid("write_image: bad RGBA");
+    std::vector<unsigned char> px(w*h*4); for(int i=0;i<w*h*4;++i) px[i]=uint8_t(src[i].as_num());
+    NSBitmapImageRep* rep=[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:w pixelsHigh:h
+      bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:w*4 bitsPerPixel:32];
+    memcpy(rep.bitmapData,px.data(),px.size());
+    NSImage* img=[[NSImage alloc] initWithSize:NSMakeSize(w,h)]; [img addRepresentation:rep];
+    [pb clearContents]; [pb writeObjects:@[img]]; return ok(); }
+  return unsupported(m);
+}
+} // namespace
+void cppux_sys_register_clipboard_mac(cppux::sys::facade& fx){
+  fx.add({"NSPasteboard",[]{return true;},call,nullptr,[]{return rec({{"types",value("text/image/tiff")}});}});
+}
+```
+
+### `plugins/notify/backend_mac.mm`
+
+```objc
+// notify — macOS UserNotifications backend. First send requests authorization
+// (bounded 2s wait); the grant is cached by the system afterwards.
+#include <cppux/abi/syslib.hpp>
+#import <UserNotifications/UserNotifications.h>
+using namespace cppux; using namespace cppux::sys;
+namespace {
+value call(std::string_view m,const value* a,size_t n){
+  UNUserNotificationCenter* c=[UNUserNotificationCenter currentNotificationCenter];
+  if(m=="send"){
+    dispatch_semaphore_t sem=dispatch_semaphore_create(0);
+    __block BOOL granted=NO;
+    [c requestAuthorizationWithOptions:UNAuthorizationOptionAlert|UNAuthorizationOptionSound
+      completionHandler:^(BOOL g,NSError* e){ granted=g; dispatch_semaphore_signal(sem); }];
+    dispatch_semaphore_wait(sem,dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC));
+    if(!granted) return denied("notifications not authorized");
+    UNMutableNotificationContent* content=[UNMutableNotificationContent new];
+    content.title=[NSString stringWithUTF8String:(n?a[0].as_str():"").c_str()];
+    if(n>1) content.body=[NSString stringWithUTF8String:a[1].as_str().c_str()];
+    NSString* ident=[NSString stringWithFormat:@"cppux-%u",(n>2?uint32_t(a[2].as_num()):0)];
+    UNTimeIntervalNotificationTrigger* trig=[UNTimeIntervalNotificationTrigger triggerWithTimeInterval:0.1 repeats:NO];
+    UNNotificationRequest* req=[UNNotificationRequest requestWithIdentifier:ident content:content trigger:trig];
+    [c addNotificationRequest:req withCompletionHandler:^(NSError* e){}];
+    return ok({{"id",value(ident.UTF8String)}});
+  }
+  if(m=="close"){ NSString* ident=[NSString stringWithFormat:@"cppux-%u",(n?uint32_t(a[0].as_num()):0)];
+    [c removeDeliveredNotificationsWithIdentifiers:@[ident]];
+    [c removePendingNotificationRequestsWithIdentifiers:@[ident]]; return ok(); }
+  return unsupported(m);
+}
+} // namespace
+void cppux_sys_register_notify_mac(cppux::sys::facade& fx){
+  fx.add({"UserNotifications",[]{return true;},call,nullptr,[]{return rec({{"authorization",value("requested on first send")}});}});
+}
+```
+
+### `plugins/auth/backend_mac.mm`
+
+```objc
+// auth — macOS LocalAuthentication biometric path (PIN/session_valid stay in backend.cpp).
+#include <cppux/abi/syslib.hpp>
+#import <LocalAuthentication/LocalAuthentication.h>
+using namespace cppux; using namespace cppux::sys;
+cppux::value cppux_auth_biometric_mac(){
+  LAContext* ctx=[LAContext new];
+  NSError* err=nil;
+  if(![ctx canEvaluatePolicy:LAPolicyDeviceOwnerAuthenticationWithBiometrics error:&err])
+    return unsupported("biometric: "+std::string(err.localizedDescription.UTF8String ?: "unavailable"));
+  dispatch_semaphore_t sem=dispatch_semaphore_create(0);
+  __block BOOL okFlag=NO; __block NSString* msg=nil;
+  [ctx evaluatePolicy:LAPolicyDeviceOwnerAuthenticationWithBiometrics
+    localizedReason:@"Authenticate to continue"
+    reply:^(BOOL success,NSError* e){ okFlag=success; if(e) msg=e.localizedDescription; dispatch_semaphore_signal(sem); }];
+  dispatch_semaphore_wait(sem,dispatch_time(DISPATCH_TIME_NOW,30*NSEC_PER_SEC));
+  if(okFlag) return ok();
+  return denied("biometric: "+std::string(msg.UTF8String ?: "failed"));
+}
+```
+
+---
+
+## 9. Generator patch (`tools/gen_syslibs.py`)
+
+Add the L1 platform links, the WinRT probe, D‑Bus include dirs, and OpenSSL for `auth`:
+
+```python
+# WIN_LIBS — add:
+WIN_LIBS.update({"notify": ["windowsapp"], "auth": ["windowsapp"]})
+
+# MAC_FRAMEWORKS — display needs IOKit for brightness:
+MAC_FRAMEWORKS["display"] = ["CoreGraphics", "CoreFoundation", "IOKit"]
+
+# LINUX_LIBS — input warps via X11; auth PIN uses OpenSSL:
+LINUX_LIBS["input"] = ["X11"]
+LINUX_LIBS["auth"]  = ["pam", "ssl", "crypto"]
+
+# top_cmake() — add a WinRT projection probe and D-Bus pkg-config includes:
+#   check_include_file_cxx("winrt/Windows.UI.Notifications.h" CX_HAVE_WINRT)
+#   ...add CX_HAVE_WINRT to the foreach(d ...) define list...
+#   if(CX_HAVE_DBUS)
+#     find_package(PkgConfig REQUIRED)
+#     pkg_check_modules(DBUS REQUIRED dbus-1)
+#     include_directories(${DBUS_INCLUDE_DIRS})
+#   endif()
+
+# plugin_cmake() — link OpenSSL for auth too (not just crypto), and X11 for input
+# only when CX_HAVE_X11; add ${DBUS_LIBRARIES} to notify when CX_HAVE_DBUS.
+```
+
+The facade/manifest/CMake emission is unchanged — it already derives everything from `libs.py`, so these seven libraries get byte‑identical APIs on all four platforms automatically.
+
+---
+
+## 10. Coverage (L1 desktop)
+
+| Library | linux | windows | macos | mobile | Typed‑pending paths |
+|---|---|---|---|---|---|
+| **session** | logind (`loginctl`) | Win32 (`LockWorkStation`/`ExitWindowsEx`/Run key) | launchd/CGSession + LaunchAgents | — (not in catalog) | `start`, `tray` |
+| **display** | DRM sysfs + backlight | EnumDisplay + `ChangeDisplaySettingsEx` rotation | CoreGraphics + IOKit brightness | — | `set_rotation` (linux/mac), `brightness` (win WMI) |
+| **input** | /proc + X11 warp | RawInput + `SetCursorPos` | IOKit HID + TIS + CG warp | /proc | `gestures`, `pointer_enable` |
+| **clipboard** | X11 selection (wl pending) | OLE text/DIB image | NSPasteboard text/TIFF | — | wl‑data‑device |
+| **notify** | D‑Bus / gdbus fallback | WinRT toast (guarded) | UserNotifications | D‑Bus | WinRT when no projection |
+| **installer** | policy engine | policy engine | policy engine | policy engine | remote transport |
+| **auth** | PAM + PBKDF2 PIN | Hello (guarded) + PIN | LocalAuthentication + PIN | PAM | fprintd, Hello w/o projection |
+
+## 11. Build & verify
+
+```sh
+python3 tools/gen_syslibs.py --libs cppux-package/gen-desktop/src/cppux_build/libs.py --out .
+python3 tools/gen_syslibs.py --libs ... --out . --build --target linux   --compiler g++
+python3 tools/gen_syslibs.py --libs ... --out . --build --target windows --compiler msvc
+python3 tools/gen_syslibs.py --libs ... --out . --build --target macos   --compiler clang
+gen-desktop conform --target linux
+```
+
+**Verification status (honest):** all seven Linux backends compiled clean here; the three compile errors I hit were fixed. Windows/macOS branches and the `.mm` files are written to the documented APIs but not compiled in this environment. Run `tests/matrix.py` (the ten‑test runtime matrix from last turn) on each target against the real backends to complete conformance — the catalog check alone is necessary but not sufficient, per the brief.
+
+Want me to do the **L2 device group** (`power` is done; `sensors`/`haptics`/`telephony`/`camera`/`vision`) next, or the **L3 media/industrial** set (`midi`/`serial`/`gfx`‑done/`ai`/`speech`)?
+
