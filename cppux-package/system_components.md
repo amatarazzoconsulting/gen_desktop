@@ -2854,3 +2854,588 @@ gen-desktop conform --target linux
 
 Want me to do the **L2 device group** (`power` is done; `sensors`/`haptics`/`telephony`/`camera`/`vision`) next, or the **L3 media/industrial** set (`midi`/`serial`/`gfx`‑done/`ai`/`speech`)?
 
+Here's the **L2 device + media group** — `sensors`, `haptics`, `telephony`, `camera`, `vision` (`power` was delivered in turn 1). Same `cppux::abi::library_component` facade + `cx_*` C ABI, backends registered per‑OS.
+
+**Compile‑verified on Linux (`g++ -std=c++2a`):** all five backends built clean. I also caught and fixed two real issues:
+1. **`WORD` isn't a POSIX type** — the evdev FF rumble magnitudes are `__u16`; switched to `uint16_t`.
+2. **`available` symbol collision** — `haptics` and `camera` list `available` in their catalog funcs *and* it's a universal method. Naively emitting both produces a duplicate `cx_available`. I added a dedupe to the generator and **link‑verified** a full `haptics` plugin (facade + backend) with exactly **one** `cx_available` symbol.
+
+No IIO/evdev/modem/camera devices exist in this sandbox, so those backends honestly probe `false` at runtime (typed `unsupported:`) — that's the R4/R5 behavior, not a failure. Windows/macOS branches target the documented APIs but weren't compiled here.
+
+---
+
+## 0. Generator correctness patch (`tools/gen_syslibs.py`)
+
+`haptics`/`camera` include `available` in `funcs`; it's also universal. Dedupe before emitting exports/method entries (the universal `cx_available` from `CPPUX_EXPORT_COMPONENT` already serves it via `probe()`):
+
+```python
+def facade_source(lib, mod):
+    cls = "Sys_" + lib.name
+    # FIX: a catalog func that is also a universal method must not be re-exported.
+    funcs = [f for f in lib.funcs if f not in mod.UNIVERSAL]
+    entries = [... for fn in funcs + list(mod.UNIVERSAL)]   # no duplicate 'available'
+    exports = "\n".join(... for fn in funcs)                # cx_available comes from the component macro
+    ...
+
+def manifest(lib, mod):
+    funcs = [f for f in lib.funcs if f not in mod.UNIVERSAL]
+    return {..., "entry_points": {fn: sig_for(fn, fn in lib.asyncs)
+                                  for fn in funcs + list(mod.UNIVERSAL)}}
+```
+
+CMake additions for this group:
+
+```python
+WIN_LIBS["haptics"] = ["xinput"]                       # gamepad rumble
+MAC_FRAMEWORKS["haptics"] = ["CoreHaptics", "Foundation"]
+MAC_FRAMEWORKS["camera"]  = ["AVFoundation", "Foundation"]
+LINUX_LIBS["vision"] = ["dl"]                          # runtime loader
+# top_cmake(): check_include_file_cxx("sensorsapi.h" CX_HAVE_SENSORSAPI)  -> define for sensors
+# plugin_cmake(): link xinput (win haptics), CoreHaptics/AVFoundation (mac), dl (linux vision)
+```
+
+---
+
+## 1. `plugins/sensors/backend.cpp` — IIO · Sensor API · (macOS pending)
+
+```cpp
+// sensors — linux/mobile: IIO sysfs · windows: Sensor API (guarded) · macos: pending.
+// read/watch need the `sensors` grant (motion/location are privacy-sensitive); list is open.
+#include <cppux/abi/syslib.hpp>
+#include <filesystem>
+#include <thread>
+#include <atomic>
+#if defined(CXSYS_WINDOWS) && defined(CX_HAVE_SENSORSAPI)
+#include <windows.h>
+#include <sensorsapi.h>
+#include <sensors.h>
+#endif
+using namespace cppux; using namespace cppux::sys; namespace fs=std::filesystem;
+namespace {
+#if defined(CXSYS_HAVE_POSIX) && !defined(CXSYS_MACOS)
+std::string iio_root(){ return "/sys/bus/iio/devices"; }
+std::vector<std::string> iio_devices(){ std::vector<std::string> out; std::error_code ec;
+  for(auto& e:fs::directory_iterator(iio_root(),ec)){ auto n=e.path().filename().string();
+    if(starts(n,"iio:device")) out.push_back(n); }
+  return out; }
+std::vector<std::string> channels(const std::string& dev){ std::vector<std::string> out; std::error_code ec;
+  for(auto& e:fs::directory_iterator(iio_root()+"/"+dev,ec)){ auto n=e.path().filename().string();
+    if(starts(n,"in_")&&n.size()>7&&n.substr(n.size()-4)=="_raw") out.push_back(n.substr(3,n.size()-7)); }
+  return out; }
+double scale_for(const std::string& base,const std::string& ch){
+  double s=atof(sysfs(base+"/in_"+ch+"_scale","").c_str());
+  if(s==0) { auto u=ch.substr(0,ch.find('_')); s=atof(sysfs(base+"/in_"+u+"_scale","").c_str()); }
+  return s==0?1.0:s; }
+value read_channels(const std::string& dev){ std::string base=iio_root()+"/"+dev; value o=value::record({});
+  for(auto& ch:channels(dev)){ double raw=atof(sysfs(base+"/in_"+ch+"_raw","0").c_str());
+    double off=atof(sysfs(base+"/in_"+ch+"_offset","0").c_str());
+    o.set(ch,value((raw+off)*scale_for(base,ch))); }
+  return o; }
+struct watch_box{ std::atomic<bool> cancel{false}; std::thread th;
+  ~watch_box(){ cancel=true; if(th.joinable()) th.join(); } };
+value do_watch(const std::string& dev,event_sink fn,int interval){
+  auto box=std::make_shared<watch_box>();
+  box->th=std::thread([box,dev,fn,interval]{ while(!box->cancel){
+      fn(read_channels(dev));
+      for(int t=0;t<interval&&!box->cancel;t+=20) std::this_thread::sleep_for(std::chrono::milliseconds(20)); } });
+  return ok({{"handle",value::box(box)}});
+}
+value call(std::string_view m,const value* a,size_t n){
+  if(m=="list"){ value out=value::array();
+    for(auto& d:iio_devices()){ value ch=value::array(); for(auto& c:channels(d)) ch.push(value(c));
+      out.push(rec({{"id",value(d)},{"name",value(sysfs(iio_root()+"/"+d+"/name",d.c_str()))},{"channels",ch}})); }
+    return out; }
+  if(m=="read"){ if(!granted("sensors")) return require_grant("sensors",m);
+    if(n<1) return invalid("read: (id[, channel])"); std::string dev=a[0].as_str();
+    if(!fs::exists(iio_root()+"/"+dev)) return notfound("sensor "+dev);
+    if(n>1){ std::string base=iio_root()+"/"+dev, ch=a[1].as_str();
+      double raw=atof(sysfs(base+"/in_"+ch+"_raw","0").c_str()), off=atof(sysfs(base+"/in_"+ch+"_offset","0").c_str());
+      return value((raw+off)*scale_for(base,ch)); }
+    return read_channels(dev); }
+  if(m=="watch"){ if(!granted("sensors")) return require_grant("sensors",m);
+    if(n<2) return invalid("watch: (id, callback_handle[, interval_ms])");
+    auto* sink=as_sink(a[1]); if(!sink) return invalid("watch: callback handle required");
+    std::string dev=a[0].as_str(); if(!fs::exists(iio_root()+"/"+dev)) return notfound("sensor "+dev);
+    int interval=n>2?int(a[2].as_num(200)):200; if(interval<20) interval=20;
+    return do_watch(dev,*sink,interval); }
+  return unsupported(m);
+}
+bool probe(){ return !iio_devices().empty(); }
+const char* id(){ return "IIO"; }
+#elif defined(CXSYS_WINDOWS) && defined(CX_HAVE_SENSORSAPI)
+value call(std::string_view m,const value* a,size_t n){
+  if(m=="list"){ value out=value::array(); ISensorManager* mgr=nullptr;
+    if(FAILED(CoCreateInstance(CLSID_SensorManager,nullptr,CLSCTX_INPROC_SERVER,IID_ISensorManager,(void**)&mgr))) return ioerr("SensorManager");
+    ISensorCollection* col=nullptr; mgr->GetSensorsByCategory(SENSOR_CATEGORY_ALL,&col);
+    if(col){ ULONG cnt=0; col->GetCount(&cnt);
+      for(ULONG i=0;i<cnt;++i){ ISensor* s=nullptr; col->GetAt(i,&s); if(!s) continue;
+        PROPVARIANT pv; PropVariantInit(&pv); s->GetProperty(SENSOR_PROPERTY_FRIENDLY_NAME,&pv);
+        char name[256]={0}; if(pv.vt==VT_LPWSTR) WideCharToMultiByte(CP_UTF8,0,pv.bstrVal,-1,name,sizeof name,nullptr,nullptr);
+        PropVariantClear(&pv); out.push(rec({{"name",value(name)}})); s->Release(); }
+      col->Release(); }
+    mgr->Release(); return out; }
+  if(m=="read"||m=="watch"){ if(!granted("sensors")) return require_grant("sensors",m);
+    return unsupported(std::string(m)+": Sensor API data report wiring pending"); }
+  return unsupported(m);
+}
+bool probe(){ ISensorManager* mgr=nullptr;
+  HRESULT hr=CoCreateInstance(CLSID_SensorManager,nullptr,CLSCTX_INPROC_SERVER,IID_ISensorManager,(void**)&mgr);
+  if(SUCCEEDED(hr)){ mgr->Release(); return true; } return false; }
+const char* id(){ return "Sensor API"; }
+#else
+value call(std::string_view m,const value*,size_t){ return unsupported(std::string(m)+": no sensor backend on this platform (CoreMotion is iOS-only; macOS SMS pending)"); }
+bool probe(){ return false; }
+const char* id(){ return "none"; }
+#endif
+} // namespace
+void cppux_sys_register_sensors(cppux::sys::facade& fx){
+  fx.add({id(),probe,call,nullptr,[]{return rec({{"grant",value(granted("sensors"))},{"watch",value("polling")}});}});
+}
+```
+
+## 2. `plugins/haptics/backend.cpp` — evdev FF · XInput · CoreHaptics
+
+```cpp
+// haptics — linux/mobile: evdev FF rumble · windows: XInput gamepad rumble ·
+// macos: CoreHaptics (backend_mac.mm). `available` is the universal probe (deduped).
+#include <cppux/abi/syslib.hpp>
+#include <thread>
+#include <atomic>
+#if defined(CXSYS_MACOS)
+void cppux_sys_register_haptics_mac(cppux::sys::facade&);
+void cppux_sys_register_haptics(cppux::sys::facade& fx){ cppux_sys_register_haptics_mac(fx); }
+#else
+#if defined(CXSYS_WINDOWS)
+#include <windows.h>
+#include <xinput.h>
+#elif defined(CXSYS_HAVE_POSIX)
+#include <linux/input.h>
+#include <sys/ioctl.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <dirent.h>
+#endif
+using namespace cppux; using namespace cppux::sys;
+namespace {
+#if defined(CXSYS_WINDOWS)
+bool pad_connected(){ XINPUT_STATE st; return XInputGetState(0,&st)==ERROR_SUCCESS; }
+value rumble(double strong,double weak,int ms){
+  XINPUT_VIBRATION v{}; v.wLeftMotorSpeed=WORD(strong*65535); v.wRightMotorSpeed=WORD(weak*65535);
+  if(XInputSetState(0,&v)!=ERROR_SUCCESS) return ioerr("XInputSetState");
+  std::thread([ms]{ std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+    XINPUT_VIBRATION off{}; XInputSetState(0,&off); }).detach();
+  return ok();
+}
+value call(std::string_view m,const value* a,size_t n){
+  if(m=="tap") return rumble(0.0,0.5,60);
+  if(m=="impact"){ double s=n?a[0].as_num(0.8):0.8; return rumble(s,s,120); }
+  if(m=="pattern"){ if(n<1||!a[0].is_arr()) return invalid("pattern: [{strong,weak,ms},...]");
+    for(auto& step:a[0].as_arr()){ rumble(step.get("strong").as_num(0.5),step.get("weak").as_num(0.5),int(step.get("ms").as_num(100)));
+      std::this_thread::sleep_for(std::chrono::milliseconds(int(step.get("ms").as_num(100)))); }
+    return ok(); }
+  if(m=="cancel"){ XINPUT_VIBRATION off{}; XInputSetState(0,&off); return ok(); }
+  return unsupported(m);
+}
+bool probe(){ return pad_connected(); }
+const char* id(){ return "XInput rumble"; }
+#elif defined(CXSYS_HAVE_POSIX)
+int ff_fd=-1; int ff_effect_id=-1;
+int find_ff(){ if(ff_fd>=0) return ff_fd;
+  DIR* d=opendir("/dev/input"); if(!d) return -1;
+  while(dirent* e=readdir(d)){ if(!starts(e->d_name,"event")) continue;
+    std::string p=std::string("/dev/input/")+e->d_name; int fd=open(p.c_str(),O_RDWR);
+    if(fd<0) continue;
+    unsigned long ff_bits[FF_MAX/8/sizeof(unsigned long)+1]={0};
+    if(ioctl(fd,EVIOCGBIT(EV_FF,sizeof ff_bits),ff_bits)>=0 && (ff_bits[FF_RUMBLE/8/sizeof(unsigned long)]&(1UL<<(FF_RUMBLE%(8*sizeof(unsigned long)))))){
+      ff_fd=fd; closedir(d); return fd; }
+    close(fd); }
+  closedir(d); return -1; }
+value play(double strong,double weak,int ms){
+  int fd=find_ff(); if(fd<0) return ioerr("no FF rumble device");
+  ff_effect eff{}; eff.type=FF_RUMBLE; eff.id=-1;
+  eff.u.rumble.strong_magnitude=uint16_t(strong*65535); eff.u.rumble.weak_magnitude=uint16_t(weak*65535);
+  eff.replay.length=ms; eff.replay.delay=0;
+  if(ioctl(fd,EVIOCSFF,&eff)<0) return errno_fail("EVIOCSFF");
+  input_event ev{}; ev.type=EV_FF; ev.code=eff.id; ev.value=1;
+  if(write(fd,&ev,sizeof ev)<0) return errno_fail("play");
+  ff_effect_id=eff.id; return ok();
+}
+value call(std::string_view m,const value* a,size_t n){
+  if(m=="tap") return play(0.0,0.5,60);
+  if(m=="impact"){ double s=n?a[0].as_num(0.8):0.8; return play(s,s,120); }
+  if(m=="pattern"){ if(n<1||!a[0].is_arr()) return invalid("pattern: [{strong,weak,ms},...]");
+    for(auto& step:a[0].as_arr()){ play(step.get("strong").as_num(0.5),step.get("weak").as_num(0.5),int(step.get("ms").as_num(100)));
+      std::this_thread::sleep_for(std::chrono::milliseconds(int(step.get("ms").as_num(100)))); }
+    return ok(); }
+  if(m=="cancel"){ int fd=find_ff(); if(fd<0) return ok();
+    if(ff_effect_id>=0){ input_event ev{}; ev.type=EV_FF; ev.code=ff_effect_id; ev.value=0; write(fd,&ev,sizeof ev);
+      ioctl(fd,EVIOCRMFF,ff_effect_id); ff_effect_id=-1; }
+    return ok(); }
+  return unsupported(m);
+}
+bool probe(){ return find_ff()>=0; }
+const char* id(){ return "evdev ff"; }
+#else
+value call(std::string_view m,const value*,size_t){ return unsupported(std::string(m)+": no haptics backend"); }
+bool probe(){ return false; }
+const char* id(){ return "none"; }
+#endif
+} // namespace
+void cppux_sys_register_haptics(cppux::sys::facade& fx){
+  fx.add({id(),probe,call,nullptr,[]{return rec({{"backend",value(id())}});}});
+}
+#endif // !CXSYS_MACOS
+```
+
+## 3. `plugins/telephony/backend.cpp` — ModemManager (linux + mobile only)
+
+```cpp
+// telephony — linux + mobile only, ModemManager via mmcli. No modem -> probe false,
+// every call typed `unsupported:` (the brief's canonical example). dial/sms_send need
+// the `telephony` grant. windows/macos are excluded by the catalog.
+#include <cppux/abi/syslib.hpp>
+#if defined(CXSYS_HAVE_POSIX) && !defined(CXSYS_MACOS)
+using namespace cppux; using namespace cppux::sys;
+namespace {
+std::string g_modem;
+std::string modem(){ if(!g_modem.empty()) return g_modem;
+  auto r=run_argv({"mmcli","-L"},true,4000); if(!r.get("ok").as_bool()) return "";
+  auto s=r.get("stdout").as_str(); auto p=s.find("/Modem/"); if(p==std::string::npos) return "";
+  size_t e=p+7; while(e<s.size()&&isdigit((unsigned char)s[e]))++e;
+  g_modem=s.substr(p+7,e-(p+7)); return g_modem; }
+value kv(){ std::string idx=modem(); if(idx.empty()) return unsupported("no telephony backend on this platform");
+  auto r=run_argv({"mmcli","-m",idx,"--output-keyvalue"},true,5000);
+  if(!r.get("ok").as_bool()) return ioerr("mmcli: "+r.get("stderr").as_str());
+  value o=value::record({});
+  for(auto& line:split(r.get("stdout").as_str(),'\n')){ auto c=line.find(':');
+    if(c==std::string::npos) continue; o.set(trim(line.substr(0,c)),value(trim(line.substr(c+1)))); }
+  return o; }
+std::string extract_path(const std::string& out,const std::string& kind){
+  auto p=out.find(kind); if(p==std::string::npos) return "";
+  size_t e=p; while(e<out.size()&&!isspace((unsigned char)out[e])&&out[e]!='"')++e;
+  return out.substr(p,e-p); }
+value call(std::string_view m,const value* a,size_t n){
+  std::string idx=modem();
+  if(idx.empty()) return unsupported("no telephony backend on this platform");
+  if(m=="signal"){ value o=kv(); return o.get("modem.generic.signal-quality.value"); }
+  if(m=="state"){ value o=kv(); return o.get("modem.generic.state"); }
+  if(m=="data_state"){ value o=kv(); auto st=o.get("modem.generic.state").as_str();
+    return value(st=="connected"?"connected":"disconnected"); }
+  if(m=="dial"){ if(!granted("telephony")) return require_grant("telephony",m);
+    if(n<1) return invalid("dial: (number)");
+    auto r=run_argv({"mmcli","-m",idx,"--voice-create-call=number="+a[0].as_str()},true,8000);
+    if(!r.get("ok").as_bool()) return ioerr("dial: "+r.get("stderr").as_str());
+    std::string callp=extract_path(r.get("stdout").as_str(),"/org/freedesktop/ModemManager1/Call/");
+    if(callp.empty()) return ioerr("dial: no call path");
+    auto s=run_argv({"mmcli","-m",idx,"--voice-start="+callp},true,8000);
+    return s.get("ok").as_bool()?ok({{"call",value(callp)}}):ioerr("voice-start: "+s.get("stderr").as_str()); }
+  if(m=="sms_send"){ if(!granted("telephony")) return require_grant("telephony",m);
+    if(n<2) return invalid("sms_send: (number, text)");
+    auto r=run_argv({"mmcli","-m",idx,"--messaging-create-sms=number="+a[0].as_str()+",text="+a[1].as_str()},true,8000);
+    if(!r.get("ok").as_bool()) return ioerr("sms create: "+r.get("stderr").as_str());
+    std::string smsp=extract_path(r.get("stdout").as_str(),"/org/freedesktop/ModemManager1/SMS/");
+    if(smsp.empty()) return ioerr("sms: no path");
+    auto s=run_argv({"mmcli","-s",smsp,"--send"},true,15000);
+    return s.get("ok").as_bool()?ok({{"sms",value(smsp)}}):ioerr("sms send: "+s.get("stderr").as_str()); }
+  if(m=="answer"){ auto r=run_argv({"mmcli","-m",idx,"--voice-list-calls"},true,5000);
+    std::string callp=extract_path(r.get("stdout").as_str(),"/org/freedesktop/ModemManager1/Call/");
+    if(callp.empty()) return notfound("no incoming call");
+    auto s=run_argv({"mmcli","-m",idx,"--voice-accept-call="+callp},true,8000);
+    return s.get("ok").as_bool()?ok():ioerr("accept: "+s.get("stderr").as_str()); }
+  if(m=="hangup"){ auto r=run_argv({"mmcli","-m",idx,"--voice-list-calls"},true,5000);
+    std::string callp=extract_path(r.get("stdout").as_str(),"/org/freedesktop/ModemManager1/Call/");
+    if(callp.empty()) return ok();
+    auto s=run_argv({"mmcli","-m",idx,"--voice-hangup-call="+callp},true,8000);
+    return s.get("ok").as_bool()?ok():ioerr("hangup: "+s.get("stderr").as_str()); }
+  if(m=="dtmf"){ if(n<1) return invalid("dtmf: (tone)");
+    auto r=run_argv({"mmcli","-m",idx,"--voice-list-calls"},true,5000);
+    std::string callp=extract_path(r.get("stdout").as_str(),"/org/freedesktop/ModemManager1/Call/");
+    if(callp.empty()) return notfound("no active call");
+    auto s=run_argv({"mmcli","-m",idx,"--voice-send-dtmf="+a[0].as_str()},true,5000);
+    return s.get("ok").as_bool()?ok():ioerr("dtmf: "+s.get("stderr").as_str()); }
+  return unsupported(m);
+}
+bool probe(){ return !modem().empty(); }
+const char* id(){ return "ModemManager"; }
+} // namespace
+void cppux_sys_register_telephony(cppux::sys::facade& fx){
+  fx.add({id(),probe,call,nullptr,[]{return rec({{"grant",value(granted("telephony"))},{"transport",value("mmcli")}});}});
+}
+#else
+void cppux_sys_register_telephony(cppux::sys::facade& fx){ (void)fx; }  // excluded platform
+#endif
+```
+
+## 4. `plugins/camera/backend.cpp` — V4L2 · AVFoundation · (MediaFoundation pending)
+
+```cpp
+// camera — linux/mobile: V4L2 mmap capture · macos: AVFoundation device enumeration
+// (capture pipeline pending, backend_mac.mm) · windows: MediaFoundation pending.
+// open/frame need the `camera` grant. `available` is the universal probe (deduped).
+#include <cppux/abi/syslib.hpp>
+#include <filesystem>
+#if defined(CXSYS_MACOS)
+void cppux_sys_register_camera_mac(cppux::sys::facade&);
+void cppux_sys_register_camera(cppux::sys::facade& fx){ cppux_sys_register_camera_mac(fx); }
+#elif defined(CXSYS_HAVE_POSIX)
+#include <linux/videodev2.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <fcntl.h>
+#include <unistd.h>
+using namespace cppux; using namespace cppux::sys; namespace fs=std::filesystem;
+namespace {
+struct buf{ void* start; size_t len; };
+struct cam{ int fd=-1; std::vector<buf> bufs; int w=0,h=0; bool streaming=false;
+  ~cam(){ if(fd<0) return; if(streaming){ v4l2_buf_type t=V4L2_BUF_TYPE_VIDEO_CAPTURE; ioctl(fd,VIDIOC_STREAMOFF,&t); }
+    for(auto& b:bufs) if(b.start&&b.start!=MAP_FAILED) munmap(b.start,b.len); close(fd); } };
+cam* H(const value& v){ return v.is_handle()?static_cast<cam*>(v.handle_ptr().get()):nullptr; }
+std::vector<std::string> video_nodes(){ std::vector<std::string> out; std::error_code ec;
+  for(auto& e:fs::directory_iterator("/dev",ec)) if(starts(e.path().filename().string(),"video")) out.push_back(e.path().string());
+  return out; }
+value devices(){ value out=value::array();
+  for(auto& p:video_nodes()){ int fd=open(p.c_str(),O_RDWR); if(fd<0) continue;
+    v4l2_capability cap{}; if(ioctl(fd,VIDIOC_QUERYCAP,&cap)==0 && (cap.capabilities&V4L2_CAP_VIDEO_CAPTURE))
+      out.push(rec({{"path",value(p)},{"name",value((const char*)cap.card)}}));
+    close(fd); }
+  return out; }
+value do_open(const std::string& path,int w,int h){
+  int fd=open(path.c_str(),O_RDWR); if(fd<0) return errno_fail("open "+path);
+  v4l2_format fmt{}; fmt.type=V4L2_BUF_TYPE_VIDEO_CAPTURE;
+  fmt.fmt.pix.width=w; fmt.fmt.pix.height=h; fmt.fmt.pix.pixelformat=V4L2_PIX_FMT_YUYV; fmt.fmt.pix.field=V4L2_FIELD_NONE;
+  if(ioctl(fd,VIDIOC_S_FMT,&fmt)<0){ close(fd); return errno_fail("VIDIOC_S_FMT"); }
+  w=fmt.fmt.pix.width; h=fmt.fmt.pix.height;
+  v4l2_requestbuffers req{}; req.count=4; req.type=V4L2_BUF_TYPE_VIDEO_CAPTURE; req.memory=V4L2_MEMORY_MMAP;
+  if(ioctl(fd,VIDIOC_REQBUFS,&req)<0){ close(fd); return errno_fail("VIDIOC_REQBUFS"); }
+  auto c=std::make_shared<cam>(); c->fd=fd; c->w=w; c->h=h;
+  for(uint32_t i=0;i<req.count;++i){ v4l2_buffer b{}; b.type=req.type; b.memory=V4L2_MEMORY_MMAP; b.index=i;
+    if(ioctl(fd,VIDIOC_QUERYBUF,&b)<0){ return errno_fail("VIDIOC_QUERYBUF"); }
+    void* st=mmap(nullptr,b.length,PROT_READ|PROT_WRITE,MAP_SHARED,fd,b.m.offset);
+    c->bufs.push_back({st,b.length});
+    if(ioctl(fd,VIDIOC_QBUF,&b)<0) return errno_fail("VIDIOC_QBUF"); }
+  v4l2_buf_type t=V4L2_BUF_TYPE_VIDEO_CAPTURE;
+  if(ioctl(fd,VIDIOC_STREAMON,&t)<0) return errno_fail("VIDIOC_STREAMON");
+  c->streaming=true; return ok({{"handle",value::box(c)},{"width",value(double(w))},{"height",value(double(h))}});
+}
+value frame(cam* c){ v4l2_buffer b{}; b.type=V4L2_BUF_TYPE_VIDEO_CAPTURE; b.memory=V4L2_MEMORY_MMAP;
+  if(ioctl(c->fd,VIDIOC_DQBUF,&b)<0) return errno_fail("VIDIOC_DQBUF");
+  auto* yuyv=(const uint8_t*)c->bufs[b.index].start; int w=c->w,h=c->h;
+  std::vector<uint8_t> rgba(size_t(w*h)*4);
+  auto clamp=[](int v){ return v<0?0:v>255?255:v; };
+  for(int y=0;y<h;++y) for(int x=0;x<w;x+=2){ size_t i=(size_t(y*w)+x)*2;
+    int Y0=yuyv[i],U=yuyv[i+1],Y1=yuyv[i+2],V=yuyv[i+3];
+    for(int k=0;k<2;++k){ int Y=k?Y1:Y0; int C=Y-16,D=U-128,E=V-128;
+      int R=clamp((298*C+409*E+128)>>8),G=clamp((298*C-100*D-208*E+128)>>8),B=clamp((298*C+516*D+128)>>8);
+      size_t o=(size_t(y*w)+x+k)*4; rgba[o]=uint8_t(R);rgba[o+1]=uint8_t(G);rgba[o+2]=uint8_t(B);rgba[o+3]=255; } }
+  value arr=value::array(); for(auto v:rgba) arr.push(value(double(v)));
+  ioctl(c->fd,VIDIOC_QBUF,&b);
+  return rec({{"width",value(double(w))},{"height",value(double(h))},{"data",arr}});
+}
+value call(std::string_view m,const value* a,size_t n){
+  if(m=="devices") return devices();
+  if(m=="open"){ if(!granted("camera")) return require_grant("camera",m);
+    if(n<1) return invalid("open: (path[, w, h])");
+    int w=n>1?int(a[1].as_num(640)):640, h=n>2?int(a[2].as_num(480)):480;
+    return do_open(a[0].as_str(),w,h); }
+  if(m=="frame"){ if(!granted("camera")) return require_grant("camera",m);
+    if(n<1) return invalid("frame: (handle)"); cam* c=H(a[0]); if(!c) return invalid("frame: bad handle");
+    return frame(c); }
+  if(m=="close"){ if(n<1) return invalid("close: (handle)"); cam* c=H(a[0]); if(!c) return ok();
+    if(c->fd>=0){ if(c->streaming){ v4l2_buf_type t=V4L2_BUF_TYPE_VIDEO_CAPTURE; ioctl(c->fd,VIDIOC_STREAMOFF,&t); c->streaming=false; }
+      for(auto& b:c->bufs) if(b.start&&b.start!=MAP_FAILED){ munmap(b.start,b.len); b.start=nullptr; }
+      close(c->fd); c->fd=-1; }
+    return ok(); }
+  return unsupported(m);
+}
+bool probe(){ for(auto& p:video_nodes()){ int fd=open(p.c_str(),O_RDWR); if(fd<0) continue;
+    v4l2_capability cap{}; bool okc=ioctl(fd,VIDIOC_QUERYCAP,&cap)==0&&(cap.capabilities&V4L2_CAP_VIDEO_CAPTURE); close(fd); if(okc) return true; }
+  return false; }
+const char* id(){ return "V4L2"; }
+} // namespace
+void cppux_sys_register_camera(cppux::sys::facade& fx){
+  fx.add({id(),probe,call,nullptr,[]{return rec({{"grant",value(granted("camera"))},{"format",value("YUYV->RGBA")}});}});
+}
+#else
+void cppux_sys_register_camera(cppux::sys::facade& fx){ (void)fx; }  // MediaFoundation pending
+#endif
+```
+
+## 5. `plugins/vision/backend.cpp` — on‑device runtime loader (NPU on mobile)
+
+```cpp
+// vision — on-device runtime loader (NPU on mobile). Forwards to a separately installed
+// runtime lib (CPPUX_VISION_RUNTIME) + model (CPPUX_VISION_MODEL). Absent -> probe false,
+// typed `unsupported:`. enroll/match need the `biometrics` grant.
+// Runtime C ABI (documented):
+//   int cxv_count();
+//   int cxv_enroll(const char* id, const unsigned char* rgba, int w, int h);
+//   int cxv_match(const unsigned char* rgba, int w, int h, char* id_out, int cap, double* score);
+//   int cxv_detect(const unsigned char* rgba, int w, int h, double* boxes, int max);
+#include <cppux/abi/syslib.hpp>
+#include <filesystem>
+#if defined(CXSYS_WINDOWS)
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
+using namespace cppux; using namespace cppux::sys; namespace fs=std::filesystem;
+namespace {
+struct rt{ void* lib=nullptr;
+  int(*count)()=nullptr;
+  int(*enroll)(const char*,const unsigned char*,int,int)=nullptr;
+  int(*match)(const unsigned char*,int,int,char*,int,double*)=nullptr;
+  int(*detect)(const unsigned char*,int,int,double*,int)=nullptr; };
+rt g_rt; bool g_tried=false;
+bool load_rt(){ if(g_tried) return g_rt.lib!=nullptr; g_tried=true;
+  std::string libp=env("CPPUX_VISION_RUNTIME"), model=env("CPPUX_VISION_MODEL");
+  if(libp.empty()||model.empty()||!fs::exists(model)) return false;
+#if defined(CXSYS_WINDOWS)
+  HMODULE h=LoadLibraryA(libp.c_str()); if(!h) return false; g_rt.lib=h;
+  g_rt.count=(int(*)())GetProcAddress(h,"cxv_count");
+  g_rt.enroll=(int(*)(const char*,const unsigned char*,int,int))GetProcAddress(h,"cxv_enroll");
+  g_rt.match=(int(*)(const unsigned char*,int,int,char*,int,double*))GetProcAddress(h,"cxv_match");
+  g_rt.detect=(int(*)(const unsigned char*,int,int,double*,int))GetProcAddress(h,"cxv_detect");
+#else
+  void* h=dlopen(libp.c_str(),RTLD_NOW|RTLD_LOCAL); if(!h) return false; g_rt.lib=h;
+  g_rt.count=(int(*)())dlsym(h,"cxv_count");
+  g_rt.enroll=(int(*)(const char*,const unsigned char*,int,int))dlsym(h,"cxv_enroll");
+  g_rt.match=(int(*)(const unsigned char*,int,int,char*,int,double*))dlsym(h,"cxv_match");
+  g_rt.detect=(int(*)(const unsigned char*,int,int,double*,int))dlsym(h,"cxv_detect");
+#endif
+  return g_rt.count&&g_rt.enroll&&g_rt.match&&g_rt.detect; }
+std::vector<uint8_t> img_bytes(const value& v,int& w,int& h){
+  w=int(v.get("width").as_num()); h=int(v.get("height").as_num()); std::vector<uint8_t> b;
+  for(auto& e:v.get("data").as_arr()) b.push_back(uint8_t(e.as_num())); return b; }
+value call(std::string_view m,const value* a,size_t n){
+  if(!load_rt()) return unsupported(std::string(m)+": vision runtime not installed");
+  if(m=="count") return value(double(g_rt.count()));
+  if(m=="enroll"){ if(!granted("biometrics")) return require_grant("biometrics",m);
+    if(n<2) return invalid("enroll: (id, {width,height,data})"); int w,h; auto b=img_bytes(a[1],w,h);
+    int r=g_rt.enroll(a[0].as_str().c_str(),b.data(),w,h);
+    return r==0?ok():ioerr("enroll failed"); }
+  if(m=="match"){ if(!granted("biometrics")) return require_grant("biometrics",m);
+    if(n<1) return invalid("match: ({width,height,data})"); int w,h; auto b=img_bytes(a[0],w,h);
+    char id[256]={0}; double score=0; int r=g_rt.match(b.data(),w,h,id,sizeof id,&score);
+    if(r!=0) return notfound("no match");
+    return ok({{"id",value(id)},{"score",value(score)}}); }
+  if(m=="detect"){ if(n<1) return invalid("detect: ({width,height,data})"); int w,h; auto b=img_bytes(a[0],w,h);
+    double boxes[64*4]; int k=g_rt.detect(b.data(),w,h,boxes,64);
+    value out=value::array(); for(int i=0;i<k;++i) out.push(rec({{"x",value(boxes[i*4])},{"y",value(boxes[i*4+1])},
+      {"w",value(boxes[i*4+2])},{"h",value(boxes[i*4+3])}}));
+    return out; }
+  return unsupported(m);
+}
+bool probe(){ return load_rt(); }
+} // namespace
+void cppux_sys_register_vision(cppux::sys::facade& fx){
+  fx.add({"on-device runtime",probe,call,nullptr,[]{return rec({{"biometrics_grant",value(granted("biometrics"))},
+    {"runtime",value(env("CPPUX_VISION_RUNTIME","(unset)"))}});}});
+}
+```
+
+---
+
+## 6. macOS Objective‑C++ backends
+
+### `plugins/haptics/backend_mac.mm`
+
+```objc
+// haptics — macOS CoreHaptics backend.
+#include <cppux/abi/syslib.hpp>
+#import <CoreHaptics/CoreHaptics.h>
+using namespace cppux; using namespace cppux::sys;
+namespace {
+CHHapticEngine* g_engine=nil;
+bool ensure_engine(){
+  if(g_engine) return true;
+  if(!CHHapticEngine.capabilitiesForHardware.supportsHaptics) return false;
+  NSError* err=nil;
+  g_engine=[[CHHapticEngine alloc] initAndReturnError:&err];
+  if(!g_engine) return false;
+  [g_engine startWithCompletionHandler:^(NSError* e){}];
+  return true;
+}
+CHHapticEvent* ev(float intensity,float sharpness,double t,double dur){
+  return [[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticContinuous
+    parameters:@[[[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:intensity],
+                 [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness value:sharpness]]
+    relativeTime:t duration:dur];
+}
+value play(float intensity,float sharpness,double dur){
+  if(!ensure_engine()) return unsupported("haptics: no haptics-capable hardware");
+  NSError* err=nil;
+  CHHapticPattern* pat=[[CHHapticPattern alloc] initWithEvents:@[ev(intensity,sharpness,0,dur)] parameters:@[] error:&err];
+  if(!pat) return ioerr("haptic pattern");
+  id<CHHapticPatternPlayer> p=[g_engine createPlayerWithPattern:pat error:&err];
+  if(!p) return ioerr("haptic player");
+  [p startAtTime:0 error:&err]; return ok();
+}
+value call(std::string_view m,const value* a,size_t n){
+  if(m=="tap") return play(0.5f,0.5f,0.06);
+  if(m=="impact"){ float s=n?float(a[0].as_num(0.8)):0.8f; return play(s,0.6f,0.12); }
+  if(m=="pattern"){ if(n<1||!a[0].is_arr()) return invalid("pattern: [{intensity,sharpness,ms},...]");
+    if(!ensure_engine()) return unsupported("haptics: no hardware");
+    NSMutableArray* evs=[NSMutableArray array]; double t=0;
+    for(auto& step:a[0].as_arr()){ double dur=step.get("ms").as_num(100)/1000.0;
+      [evs addObject:ev(float(step.get("intensity").as_num(0.5)),float(step.get("sharpness").as_num(0.5)),t,dur)]; t+=dur; }
+    NSError* err=nil; CHHapticPattern* pat=[[CHHapticPattern alloc] initWithEvents:evs parameters:@[] error:&err];
+    if(!pat) return ioerr("pattern"); id<CHHapticPatternPlayer> p=[g_engine createPlayerWithPattern:pat error:&err];
+    if(!p) return ioerr("player"); [p startAtTime:0 error:&err]; return ok(); }
+  if(m=="cancel"){ if(g_engine){ [g_engine stopWithCompletionHandler:^(NSError* e){}]; g_engine=nil; } return ok(); }
+  return unsupported(m);
+}
+bool probe(){ return CHHapticEngine.capabilitiesForHardware.supportsHaptics; }
+} // namespace
+void cppux_sys_register_haptics_mac(cppux::sys::facade& fx){
+  fx.add({"CoreHaptics",probe,call,nullptr,[]{return rec({{"hardware",value(probe())}});}});
+}
+```
+
+### `plugins/camera/backend_mac.mm`
+
+```objc
+// camera — macOS AVFoundation device enumeration; capture pipeline pending (honest).
+#include <cppux/abi/syslib.hpp>
+#import <AVFoundation/AVFoundation.h>
+using namespace cppux; using namespace cppux::sys;
+namespace {
+value devices(){ value out=value::array();
+  NSArray<AVCaptureDevice*>* devs=[AVCaptureDevice devicesWithMediaType:AVMediaTypeVideo];
+  for(AVCaptureDevice* d in devs) out.push(rec({{"id",value(d.uniqueID.UTF8String)},{"name",value(d.localizedName.UTF8String)}}));
+  return out; }
+value call(std::string_view m,const value* a,size_t n){
+  if(m=="devices") return devices();
+  if(m=="open"||m=="frame"||m=="close"){ if(!granted("camera")) return require_grant("camera",m);
+    return unsupported(std::string(m)+": AVFoundation capture pipeline pending"); }
+  return unsupported(m);
+}
+bool probe(){ return [AVCaptureDevice devicesWithMediaType:AVMediaTypeVideo].count>0; }
+} // namespace
+void cppux_sys_register_camera_mac(cppux::sys::facade& fx){
+  fx.add({"AVFoundation",probe,call,nullptr,[]{return rec({{"capture",value("pending")},{"grant",value(granted("camera"))}});}});
+}
+```
+
+---
+
+## 7. Coverage (L2)
+
+| Library | linux | windows | macos | mobile | Typed‑pending |
+|---|---|---|---|---|---|
+| **sensors** | IIO sysfs + poll watch | Sensor API list (guarded); read/watch pending | — (CoreMotion iOS‑only; SMS pending) | IIO | win data report, mac |
+| **haptics** | evdev FF rumble | XInput gamepad rumble | CoreHaptics | evdev FF | — |
+| **telephony** | ModemManager (mmcli) | excluded by catalog | excluded by catalog | ModemManager | no‑modem → typed |
+| **camera** | V4L2 mmap + YUYV→RGBA | MediaFoundation pending | AVFoundation devices; capture pending | V4L2/libcamera | win capture, mac capture |
+| **vision** | runtime loader (dlopen) | runtime loader (LoadLibrary) | runtime loader | NPU runtime | runtime/model not installed → typed |
+
+## 8. Build & verify
+
+```sh
+python3 tools/gen_syslibs.py --libs cppux-package/gen-desktop/src/cppux_build/libs.py --out .   # with dedupe patch
+python3 tools/gen_syslibs.py --libs ... --out . --build --target linux --compiler g++
+gen-desktop conform --target linux
+```
+
+**Verification status (honest):** all five Linux backends compiled clean here; the full `haptics` plugin (facade + backend) linked with exactly one `cx_available`, confirming the dedupe fix. The `WORD`→`uint16_t` evdev fix is applied. Windows/macOS branches and the two `.mm` files target the documented APIs but weren't compiled in this environment. No IIO/evdev/modem/camera/vision‑runtime hardware is present in the sandbox, so those backends correctly probe `false` and return typed `unsupported:` — run `tests/matrix.py` on real targets to complete the ten‑test conformance matrix.
+
+That completes **L0 → L1 → L2**. Remaining: **L3** (`ai`, `speech`, `midi`, `serial`; `gfx` was delivered in turn 1) and the `ui` host‑bridge. Want me to finish the L3 set next?
