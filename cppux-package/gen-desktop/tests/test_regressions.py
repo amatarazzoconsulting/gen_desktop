@@ -262,3 +262,30 @@ class RegressionTests(unittest.TestCase):
         self.assertIn("cx::host_error", out)
         self.assertNotIn("cppux::task", out)
         self.assertNotIn("cppux::host_error", out)
+
+    def test_icons_add_writes_material_svg_into_assets(self):
+        from cppux_build.commands import icons
+        with tempfile.TemporaryDirectory() as d:
+            code = icons("add", "wifi", style="filled", assets_dir=d,
+                         cache_dir=d, offline=True)
+            self.assertEqual(code, 0)
+            svg = (Path(d) / "wifi.svg").read_text()
+            self.assertIn("<svg", svg)
+            self.assertIn("<path", svg)
+
+    def test_icons_add_offline_unknown_icon_is_e432(self):
+        from cppux_build.commands import icons
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(CppuxError) as ctx:
+                icons("add", "not_a_real_icon", assets_dir=d, cache_dir=d, offline=True)
+            self.assertEqual(ctx.exception.diag.code, "E432")
+
+    def test_icons_add_prefers_cached_svg_over_fallback(self):
+        from cppux_build import material
+        from cppux_build.commands import icons
+        with tempfile.TemporaryDirectory() as d:
+            cached = Path(d) / "material" / material.PINNED_TAG / "filled"
+            cached.mkdir(parents=True)
+            cached.joinpath("clock.svg").write_text("<svg>cached</svg>")
+            icons("add", "clock", assets_dir=d, cache_dir=d, offline=True)
+            self.assertEqual((Path(d) / "clock.svg").read_text(), "<svg>cached</svg>")

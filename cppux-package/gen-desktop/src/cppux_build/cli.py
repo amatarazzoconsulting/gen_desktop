@@ -115,6 +115,10 @@ def build_parser():
     pl = sub.add_parser("plugin"); pl.add_argument("action", choices=["new"]); pl.add_argument("name")
     rp = sub.add_parser("repo"); rp.add_argument("action", choices=["add","verify","list"]); rp.add_argument("url", nargs="?")
     ic = sub.add_parser("icons"); ic.add_argument("action", choices=["list","add"]); ic.add_argument("name", nargs="?")
+    ic.add_argument("--style", choices=["filled","outlined","rounded","sharp"], default="filled")
+    ic.add_argument("--assets-dir", default="assets")
+    ic.add_argument("--cache-dir", default=str(Path.home()/".cache/cppux"))
+    ic.add_argument("--offline", action="store_true"); ic.add_argument("--tag")
 
     lb = sub.add_parser("libs"); lb.add_argument("action", choices=["list","show"]); lb.add_argument("name", nargs="?")
     cf = sub.add_parser("conform"); cf.add_argument("--target", default="linux"); cf.add_argument("--lib")
@@ -158,7 +162,9 @@ def _dispatch(args, log):
     if args.cmd == "preview":   return commands.preview(args, log)
     if args.cmd == "plugin":    return commands.plugin_new(args.name)
     if args.cmd == "repo":      return commands.repo(args.action, args.url)
-    if args.cmd == "icons":     return commands.icons(args.action, args.name)
+    if args.cmd == "icons":     return commands.icons(args.action, args.name, args.style,
+                                                      args.assets_dir, args.cache_dir,
+                                                      args.offline, args.tag)
     return EXIT_CLI
 
 

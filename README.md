@@ -590,7 +590,7 @@ The CPPUX canvas plugin follows this same general model: the VM sees registered 
 | `package FILE --format F` | Produce delivery packages |
 | `image FILE` | Produce a bootable OS image |
 | `repo add/list/verify` | Manage package repositories |
-| `icons list/add` | Inspect icon assets |
+| `icons list/add` | List fallback icons, or import a Material SVG into `assets/` |
 | `doctor` | Probe the build environment |
 
 ### Native CPPUX build options

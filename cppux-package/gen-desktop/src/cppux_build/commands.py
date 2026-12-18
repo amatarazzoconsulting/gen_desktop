@@ -105,11 +105,28 @@ def repo(action, url):
     return EXIT_OK
 
 
-def icons(action, name):
+def icons(action, name, style="filled", assets_dir="assets", cache_dir=None,
+          offline=False, tag=None):
+    """List the built-in icon fallbacks or import a Material SVG into assets.
+
+    ``icons add`` is a real import: it reuses the same pinned-tag fetch and
+    cache that asset materialisation uses, then writes ``<assets>/<name>.svg``
+    so the file can be referenced from a desktop definition. With ``--offline``
+    the pinned fallback path is used, which also makes the import deterministic.
+    """
+    from pathlib import Path
     from . import material
     if action=="list":
         for n in material.FALLBACK: print(n)
-    elif action=="add" and name: print(f"import SVG '{name}' into assets/")
+        return EXIT_OK
+    if action!="add" or not name:
+        return EXIT_OK
+    cache = Path(cache_dir).expanduser() if cache_dir else Path.home()/".cache/cppux"
+    svg = material.fetch_svg(name, style, cache, offline, tag or material.PINNED_TAG)
+    dest = Path(assets_dir).expanduser()/f"{name}.svg"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(svg)
+    print(f"imported {name} ({style}) -> {dest}")
     return EXIT_OK
 
 

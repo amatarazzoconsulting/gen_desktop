@@ -221,7 +221,7 @@ The build prints the binary path on success and writes `gen-desktop.log` (overri
 | `package FILE --format F` | Produce delivery packages (repeat `--format`). |
 | `image FILE` | Produce a bootable OS image. |
 | `repo add/list/verify [URL]` | Manage `cppux-repos.json` package repositories. |
-| `icons list/add [NAME]` | Inspect the built-in fallback icon set / import guidance. |
+| `icons list/add [NAME]` | Inspect the built-in fallback icon set / import a Material SVG into `assets/`. |
 | `libs list/show [NAME]` | Inspect the 28-system-library catalog. |
 | `conform [--target P] [--lib N]` | Catalog conformance check (metadata level). |
 | `doctor` | Probe the build environment. |
@@ -348,7 +348,7 @@ CLI > profile > board > `extends` chain > the definition itself > built-in defau
 - **`libs list` / `libs show NAME`** — the system-library catalog with levels, capabilities, function counts, platforms, per-OS backends, and async markers. See [system_lib.md](system_lib.md).
 - **`conform --target linux [--lib NAME]`** — verifies catalog invariants (L0 platform coverage, backend presence, async/API consistency) and prints the ten-test conformance matrix. Runtime conformance must be run on the target separately.
 - **`repo add URL` / `repo list`** — maintains `cppux-repos.json` (entries pinned). `repo verify` reports intent; signature/reachability verification is not automated yet.
-- **`icons list`** — prints the built-in fallback icon names: `wifi apps search check warning refresh clock calendar phone battery signal mic`. `icons add NAME` prints import guidance (place SVGs under `assets/`).
+- **`icons list`** — prints the built-in fallback icon names: `wifi apps search check warning refresh clock calendar phone battery signal mic`. **`icons add NAME`** imports the Material SVG into `<assets-dir>/<name>.svg` (default `assets/`), reusing the pinned-tag fetch and cache that asset materialisation uses. `--style {filled,outlined,rounded,sharp}` selects the icon style, `--tag` pins a tag, `--cache-dir` sets the cache, and `--offline` resolves from the cache or the built-in fallback so the import stays deterministic (unknown icons fail with `E432`).
 
 ## 8. `package` — delivery formats
 
