@@ -310,7 +310,8 @@ Cross-compilation is detected automatically when arch/platform differ from the h
 | `--max-download SIZE` | `64M` | Per-asset download cap (`K`/`M` suffixes). |
 | `--lockfile FILE` | `cppux.lock.json` | Acquisition lockfile. |
 | `--asset-mode` | `copy` | `copy` or `move` assets into the output. |
-| `--resources-dir`, `--plugins-dir`, `--runtime-root`, `--asset-path`, `--app-mode` | — | Accepted; reserved / not fully wired. |
+| `--resources-dir`, `--plugins-dir`, `--asset-path`, `--app-mode` | — | Accepted; reserved / not fully wired. |
+| `--runtime-root DIR` | — | Path to a `libcppux` runtime distribution. Adds `<DIR>/include` and `<DIR>/lib` to the include/library search paths (flat layouts accepted). Missing contract headers fail fast with `E602`; a non-directory is `E605`. |
 
 ### 6.7 Icons and fonts
 
@@ -638,7 +639,9 @@ The log (default `gen-desktop.log`, override `--log`) is sectioned per stage; ev
 | `E430 sha256 mismatch / required` | Unpinned or changed download | Pin `sha256` in the import or tool index; never `--no-verify` casually. |
 | `E432 offline … not cached` | Offline without prior `fetch` | Run `fetch` online once. |
 | `E600 compile/link failed` | See the compile section of the log | Fix the first compiler error; check include/lib paths and runtime contracts. |
+| `E602 missing runtime contract header` | `cppux_app.hpp`/`cppux/host.hpp`(/`cppux/vm/vm.hpp`) not found | Supply the `libcppux` runtime via `--runtime-root DIR` (or `--cppux-source`). |
 | `E604` | Bad `--cppux-source`, missing CMake, plugin in AOT mode | Point at the native tree root; use VM/hybrid for plugins. |
+| `E605 bad --runtime-root` | Runtime root is not a directory | Point `--runtime-root` at the extracted runtime distribution. |
 | `E210 shell role is Linux-only` | `role: shell` on Windows/macOS | Use `role: application` there. |
 | `E310 capability` | Script calls a gated API | Grant it under `capabilities:` (see cxscript §6). |
 | `E900 no build output` | `package`/`image` before `build` | Build into the same `--out` first. |

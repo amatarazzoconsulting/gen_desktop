@@ -176,3 +176,49 @@ class RegressionTests(unittest.TestCase):
             artifact.write_bytes(b"archive")
             self.assertEqual(_find_cppux_library(root, "windows"), artifact)
 
+    def test_runtime_root_wires_include_and_lib_subdirs(self):
+        from cppux_build.build import apply_runtime_root
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "include").mkdir(); (root / "lib").mkdir()
+            args = type("A", (), {"runtime_root": str(root),
+                                  "include_path": [], "lib_path": []})()
+            apply_runtime_root(args)
+            self.assertIn(str(root / "include"), args.include_path)
+            self.assertIn(str(root / "lib"), args.lib_path)
+
+    def test_runtime_root_accepts_flat_tree(self):
+        from cppux_build.build import apply_runtime_root
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            args = type("A", (), {"runtime_root": str(root),
+                                  "include_path": [], "lib_path": []})()
+            apply_runtime_root(args)
+            self.assertIn(str(root), args.include_path)
+            self.assertIn(str(root), args.lib_path)
+
+    def test_runtime_root_missing_directory_is_e605(self):
+        from cppux_build.build import apply_runtime_root
+        args = type("A", (), {"runtime_root": "/nonexistent/runtime/root",
+                              "include_path": [], "lib_path": []})()
+        with self.assertRaises(CppuxError) as ctx:
+            apply_runtime_root(args)
+        self.assertEqual(ctx.exception.diag.code, "E605")
+
+    def test_missing_runtime_headers_raises_e602(self):
+        from cppux_build.build import check_runtime
+        args = type("A", (), {"include_path": []})()
+        with self.assertRaises(CppuxError) as ctx:
+            check_runtime(args, "aot")
+        self.assertEqual(ctx.exception.diag.code, "E602")
+        self.assertIn("cppux_app.hpp", str(ctx.exception.diag.msg))
+
+    def test_runtime_headers_present_passes(self):
+        from cppux_build.build import check_runtime
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "cppux").mkdir()
+            (root / "cppux_app.hpp").write_text("// runtime\n")
+            (root / "cppux" / "host.hpp").write_text("// runtime\n")
+            args = type("A", (), {"include_path": [str(root)]})()
+            check_runtime(args, "aot")
