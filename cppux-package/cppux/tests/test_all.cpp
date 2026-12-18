@@ -545,6 +545,25 @@ TEST(control_elements_defaults_and_state) {
   progress pr; pr.value(0.25); CHECK(pr.tag()=="progress"); CHECK_NEAR(pr.value(), 0.25, 1e-9);
 }
 
+TEST(control_elements_toggle_on_click) {
+  serialized_event click; click.type = event_type::click;
+
+  checkbox cb; cb.checked(true);
+  CHECK(cb.dispatch(click)); CHECK(!cb.checked());
+  cb.dispatch(click); CHECK(cb.checked());
+  cb.disabled(true); cb.dispatch(click); CHECK(cb.checked());   // disabled ignores clicks
+
+  toggle tg; tg.checked(false);
+  tg.dispatch(click); CHECK(tg.checked());
+
+  auto root = make<cppux::div>();
+  auto& r1 = create<radio>(); r1.checked(true);  root->add(r1);
+  auto& r2 = create<radio>();                    root->add(r2);
+  CHECK(r1.checked() && !r2.checked());
+  r2.dispatch(click);
+  CHECK(r2.checked() && !r1.checked());          // radio group is exclusive
+}
+
 TEST(control_elements_paint_accent) {
   register_all_backends();
   auto dev = device_registry::instance().create("headless");
@@ -561,6 +580,10 @@ TEST(control_elements_paint_accent) {
   auto& tg = create<toggle>();    tg.checked(true);root->add(tg);
   auto& cb = create<checkbox>();  cb.checked(true);root->add(cb);
   root->layout({0,0,240,160}, p);
+  serialized_event se; se.type = event_type::click;
+  se.mouse_x = sl.box().x + sl.box().w*0.5;
+  sl.dispatch(se);
+  CHECK_NEAR(sl.value(), 0.5, 0.05);             // click sets the slider position
   root->paint(p);
 
   auto* s = win->get_surface();

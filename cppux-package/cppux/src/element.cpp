@@ -240,6 +240,37 @@ inline color track()  { return color(0xD0D4DA); }
 inline double clamp01(double v){ return v<0?0:(v>1?1:v); }
 }
 
+bool checkbox::dispatch(const serialized_event& e) {
+  bool handled = false;
+  if (!disabled() && e.type == event_type::click) { checked_ = !checked_; handled = true; }
+  return element::dispatch(e) || handled;
+}
+
+bool radio::dispatch(const serialized_event& e) {
+  bool handled = false;
+  if (!disabled() && e.type == event_type::click) {
+    checked_ = true; handled = true;
+    if (auto* par = parent()) for (auto& c : par->children())
+      if (auto* r = dynamic_cast<radio*>(c.get()); r && r != this) r->checked_ = false;
+  }
+  return element::dispatch(e) || handled;
+}
+
+bool toggle::dispatch(const serialized_event& e) {
+  bool handled = false;
+  if (!disabled() && e.type == event_type::click) { checked_ = !checked_; handled = true; }
+  return element::dispatch(e) || handled;
+}
+
+bool slider::dispatch(const serialized_event& e) {
+  bool handled = false;
+  if (!disabled() && e.type == event_type::click) {
+    rect b = box();
+    if (b.w > 0) { value_ = clamp01((e.mouse_x - b.x) / b.w); handled = true; }
+  }
+  return element::dispatch(e) || handled;
+}
+
 void separator::paint(painter& p) {
   // A hairline rule: draw the line rather than filling the whole element box.
   rect b = box();
