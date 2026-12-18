@@ -1,7 +1,9 @@
 #include "cppux/element.h"
 #include "cppux/render/painter.h"
+#include "cppux/text/utf8.h"
 #include <sstream>
 #include <algorithm>
+#include <cmath>
 
 namespace cppux {
 
@@ -114,10 +116,16 @@ void element::erase_left(){ if(cursor_>0){ text_.erase(size_t(cursor_-1),1); --c
 void element::erase_right(){ if(cursor_<int(text_.size())) text_.erase(size_t(cursor_),1); }
 void element::cursor_left(){ if(cursor_>0)--cursor_; }
 void element::cursor_right(){ if(cursor_<int(text_.size()))++cursor_; }
-void element::focus(bool f){ focus_=f; }
+void element::focus(bool f){
+  if (focus_ == f) return;
+  focus_ = f;
+  auto it = handlers_.find(f ? event_type::focus : event_type::blur);
+  if (it != handlers_.end()) { serialized_event ev; ev.type = f ? event_type::focus : event_type::blur; it->second(ev); }
+}
 
 bool element::dispatch(const serialized_event& e) {
   if (disabled_) return false;
+  if (e.type == event_type::click && focusable_) focus_self();
   auto it = handlers_.find(e.type);
   if (it != handlers_.end()) { it->second(e); return true; }
   if (e.bubbles && parent_) return parent_->dispatch(e);
@@ -204,6 +212,7 @@ void element::paint(painter& p) {
     p.fill_rect({x, box_.y+4, 1.5, box_.h-8}, style_.fg);
   }
   for (auto& c : children_) c->paint(p);
+  if (focus_ && focusable_) p.stroke_rect(box_, color(0x2F6FEB), 2);
 }
 
 std::string element::serialize() const {
@@ -231,6 +240,193 @@ std::string element::serialize() const {
   for (auto& c : children_) ss << c->serialize();
   ss << "</" << tag_ << '>';
   return ss.str();
+}
+
+// ---------------- keyboard focus ----------------
+namespace {
+void collect_focusable(element* e, std::vector<element*>& out) {
+  if (!e || e->css().display == display_type::none || e->disabled()) return;
+  if (e->focusable()) out.push_back(e);
+  for (auto& c : e->children()) collect_focusable(c.get(), out);
+}
+bool activate(element& el) {
+  serialized_event c; c.type = event_type::click; c.bubbles = false;
+  return el.dispatch(c);
+}
+bool is_key(const serialized_event& e) {
+  return e.type == event_type::key_down || e.type == event_type::key_press;
+}
+}
+
+element* element::root() {
+  element* r = this;
+  while (r->parent_) r = r->parent_;
+  return r;
+}
+
+void element::focus_self() {
+  std::vector<element*> order;
+  collect_focusable(root(), order);
+  for (auto* e : order) if (e != this) e->focus(false);
+  focus(true);
+}
+
+element* element::focus_next(bool backward) {
+  std::vector<element*> order;
+  collect_focusable(root(), order);
+  if (order.empty()) return nullptr;
+  int idx = -1;
+  for (int i = 0; i < int(order.size()); ++i) if (order[size_t(i)]->focused()) { idx = i; break; }
+  const int n = int(order.size());
+  int next = idx < 0 ? (backward ? n-1 : 0)
+                     : (backward ? (idx-1+n)%n : (idx+1)%n);
+  element* target = order[size_t(next)];
+  target->focus_self();
+  return target;
+}
+
+bool element::dispatch_key(const serialized_event& e) {
+  if (is_key(e) && e.key_code == uint16_t(key::tab))
+    return focus_next(e.shift) != nullptr;
+  std::vector<element*> order;
+  collect_focusable(root(), order);
+  for (auto* f : order) if (f->focused()) return f->key_press(e);
+  return false;
+}
+
+bool textbox::key_press(const serialized_event& e) {
+  if (!is_key(e)) return false;
+  switch (key(e.key_code)) {
+    case key::backspace: erase_left(); return true;
+    case key::del:       erase_right(); return true;
+    case key::left:      cursor_left(); return true;
+    case key::right:     cursor_right(); return true;
+    case key::home:      cursor_home(); return true;
+    case key::end:       cursor_end(); return true;
+    default: break;
+  }
+  if (e.character) { insert(text::utf8_encode(e.character)); return true; }
+  return false;
+}
+
+bool textarea::key_press(const serialized_event& e) {
+  if (!is_key(e)) return false;
+  switch (key(e.key_code)) {
+    case key::enter:     insert("\n"); return true;
+    case key::backspace: erase_left(); return true;
+    case key::del:       erase_right(); return true;
+    case key::left:      cursor_left(); return true;
+    case key::right:     cursor_right(); return true;
+    case key::home:      cursor_home(); return true;
+    case key::end:       cursor_end(); return true;
+    default: break;
+  }
+  if (e.character) { insert(text::utf8_encode(e.character)); return true; }
+  return false;
+}
+
+bool checkbox::key_press(const serialized_event& e) {
+  if (!is_key(e)) return false;
+  return (e.key_code == uint16_t(key::space) || e.key_code == uint16_t(key::enter)) && activate(*this);
+}
+bool radio::key_press(const serialized_event& e) {
+  if (!is_key(e)) return false;
+  return (e.key_code == uint16_t(key::space) || e.key_code == uint16_t(key::enter)) && activate(*this);
+}
+bool toggle::key_press(const serialized_event& e) {
+  if (!is_key(e)) return false;
+  return (e.key_code == uint16_t(key::space) || e.key_code == uint16_t(key::enter)) && activate(*this);
+}
+
+bool slider::key_press(const serialized_event& e) {
+  if (!is_key(e)) return false;
+  switch (key(e.key_code)) {
+    case key::left: case key::down:  value_ = std::clamp(value_ - 0.05, 0.0, 1.0); return true;
+    case key::right: case key::up:   value_ = std::clamp(value_ + 0.05, 0.0, 1.0); return true;
+    case key::page_down:             value_ = std::clamp(value_ - 0.10, 0.0, 1.0); return true;
+    case key::page_up:               value_ = std::clamp(value_ + 0.10, 0.0, 1.0); return true;
+    case key::home:                  value_ = 0; return true;
+    case key::end:                   value_ = 1; return true;
+    default: return false;
+  }
+}
+
+bool dropdown::key_press(const serialized_event& e) {
+  if (!is_key(e) || options_.empty()) return false;
+  switch (key(e.key_code)) {
+    case key::up:   select_index(selected_ - 1); return true;
+    case key::down: select_index(selected_ + 1); return true;
+    case key::home: select_index(0); return true;
+    case key::end:  select_index(int(options_.size()) - 1); return true;
+    default: return false;
+  }
+}
+
+bool menu_item::key_press(const serialized_event& e) {
+  if (!is_key(e)) return false;
+  if (e.key_code == uint16_t(key::enter) || e.key_code == uint16_t(key::space))
+    return activate(*this);
+  if (e.key_code != uint16_t(key::up) && e.key_code != uint16_t(key::down)) return false;
+  auto* par = parent();
+  if (!par) return false;
+  std::vector<element*> items;
+  for (auto& c : par->children())
+    if (dynamic_cast<menu_item*>(c.get()) && !c->disabled()) items.push_back(c.get());
+  int idx = -1;
+  for (int i = 0; i < int(items.size()); ++i) if (items[size_t(i)] == this) idx = i;
+  if (idx < 0) return false;
+  const int n = int(items.size());
+  int next = e.key_code == uint16_t(key::up) ? (idx-1+n)%n : (idx+1)%n;
+  items[size_t(next)]->focus_self();
+  return true;
+}
+
+tab& tab::selected(bool s) {
+  selected_ = s;
+  css().font_weight = s ? 600 : 400;
+  css().fg = s ? color(0x2F6FEB) : color::black();
+  return *this;
+}
+
+bool tab::dispatch(const serialized_event& e) {
+  if (!disabled() && e.type == event_type::click) {
+    if (auto* par = parent()) for (auto& c : par->children())
+      if (auto* t = dynamic_cast<tab*>(c.get()); t && t != this) t->selected(false);
+    selected(true);
+  }
+  return element::dispatch(e);
+}
+
+bool tab::key_press(const serialized_event& e) {
+  if (!is_key(e)) return false;
+  if (e.key_code != uint16_t(key::left) && e.key_code != uint16_t(key::right)) return false;
+  auto* par = parent();
+  if (!par) return false;
+  std::vector<tab*> tabs_;
+  for (auto& c : par->children())
+    if (auto* t = dynamic_cast<tab*>(c.get()); t && !t->disabled()) tabs_.push_back(t);
+  int idx = -1;
+  for (int i = 0; i < int(tabs_.size()); ++i) if (tabs_[size_t(i)] == this) idx = i;
+  if (idx < 0) return false;
+  const int n = int(tabs_.size());
+  int next = e.key_code == uint16_t(key::left) ? (idx-1+n)%n : (idx+1)%n;
+  tab* target = tabs_[size_t(next)];
+  for (auto* t : tabs_) t->selected(t == target);
+  target->focus_self();
+  return true;
+}
+
+void spinner::paint(painter& p) {
+  rect b = box();
+  double cx = b.x + b.w*0.5, cy = b.y + b.h*0.5;
+  double r = std::min(b.w, b.h)*0.34;
+  double d = std::max(2.0, std::min(b.w, b.h)*0.16);
+  for (int i = 0; i < 8; ++i) {
+    double a = i * 3.14159265358979323846 / 4.0;
+    double x = cx + std::cos(a)*r - d*0.5;
+    double y = cy + std::sin(a)*r - d*0.5;
+    p.fill_rounded({x,y,d,d}, d*0.5, color(0x2F6FEB).alpha(0.25 + 0.75*(i/7.0)));
+  }
 }
 
 // ---------------- control painting ----------------

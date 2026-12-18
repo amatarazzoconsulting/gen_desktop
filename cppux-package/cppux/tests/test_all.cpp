@@ -612,4 +612,122 @@ TEST(character_wrap_breaks_inside_words) {
   CHECK(L.lines[0].width > Wl.lines[0].width);
 }
 
+// ---------------------------------------------------------------- new elements
+TEST(remaining_elements_defaults) {
+  image im("logo"); CHECK(im.tag()=="img" && im.text()=="logo");
+  icon ic("i"); CHECK(ic.tag()=="icon" && ic.text()=="i");
+  badge bd("3"); CHECK(bd.tag()=="badge" && bd.css().fg.rgb()==0xFFFFFFu);
+  card cd; CHECK(cd.tag()=="card" && cd.css().radius.num()>0);
+  tooltip tp("tip"); CHECK(tp.tag()=="tooltip" && tp.text()=="tip");
+  dialog dl("hi"); CHECK(dl.tag()=="dialog" && dl.text()=="hi");
+  spinner sp; CHECK(sp.tag()=="spinner");
+  table tb; table_row tr; table_cell tc("x");
+  CHECK(tb.tag()=="table" && tr.tag()=="tr" && tc.tag()=="td" && tc.text()=="x");
+  menu mn; menu_item mi("open"); CHECK(mn.tag()=="menu" && mi.tag()=="menuitem" && mi.focusable());
+  tabs ts; tab t1("one"); CHECK(ts.tag()=="tabs" && t1.tag()=="tab" && t1.focusable());
+  t1.selected(true); CHECK(t1.selected() && t1.css().font_weight==600);
+  t1.selected(false); CHECK(!t1.selected() && t1.css().font_weight==400);
+
+  dropdown se({"alpha","beta","gamma"});
+  CHECK(se.tag()=="select" && se.focusable());
+  CHECK(se.selected()==0 && se.value()=="alpha");
+  se.select_index(2); CHECK(se.value()=="gamma");
+  se.select_index(99); CHECK(se.selected()==2);          // clamped
+  se.select_index(-5); CHECK(se.selected()==0);
+}
+
+// ---------------------------------------------------------------- focus model
+TEST(keyboard_focus_traversal_and_input) {
+  auto root = make<cppux::div>();
+  auto& t1  = create<textbox>("hint");  root->add(t1);
+  auto& cb  = create<checkbox>();       root->add(cb);
+  auto& sl  = create<slider>();         root->add(sl);
+  auto& se  = create<dropdown>(std::vector<std::string>{"a","b","c"}); root->add(se);
+  auto& btn = create<button>("Go");     root->add(btn);
+  CHECK(t1.focusable() && cb.focusable() && sl.focusable() && se.focusable() && btn.focusable());
+
+  serialized_event tab; tab.type = event_type::key_down; tab.key_code = uint16_t(key::tab);
+  CHECK(root->dispatch_key(tab)); CHECK(t1.focused());
+  CHECK(root->dispatch_key(tab)); CHECK(cb.focused() && !t1.focused());
+  tab.shift = true;
+  CHECK(root->dispatch_key(tab)); CHECK(t1.focused());
+
+  // Space/Enter activate a button-like control.
+  cb.focus_self();
+  serialized_event space; space.type = event_type::key_down; space.key_code = uint16_t(key::space);
+  CHECK(root->dispatch_key(space)); CHECK(cb.checked());
+
+  // Arrows adjust a slider; Home/End jump to the bounds.
+  sl.focus_self(); sl.value(0.5);
+  serialized_event right; right.type = event_type::key_down; right.key_code = uint16_t(key::right);
+  CHECK(root->dispatch_key(right));
+  CHECK_NEAR(sl.value(), 0.55, 1e-9);
+  serialized_event home; home.type = event_type::key_down; home.key_code = uint16_t(key::home);
+  CHECK(root->dispatch_key(home)); CHECK_NEAR(sl.value(), 0.0, 1e-9);
+
+  // Up/Down change the select selection.
+  se.focus_self();
+  serialized_event down; down.type = event_type::key_down; down.key_code = uint16_t(key::down);
+  CHECK(root->dispatch_key(down)); CHECK(se.value()=="b");
+
+  // Typing, cursor movement and deletion in a text field.
+  t1.focus_self(); t1.value("");
+  serialized_event ch; ch.type = event_type::key_down;
+  ch.character = U'h'; CHECK(root->dispatch_key(ch));
+  ch.character = U'i'; CHECK(root->dispatch_key(ch));
+  CHECK(t1.text()=="hi");
+  serialized_event bs; bs.type = event_type::key_down; bs.key_code = uint16_t(key::backspace);
+  CHECK(root->dispatch_key(bs)); CHECK(t1.text()=="h");
+  serialized_event lf; lf.type = event_type::key_down; lf.key_code = uint16_t(key::left);
+  CHECK(root->dispatch_key(lf));
+  ch.character = U'X'; CHECK(root->dispatch_key(ch)); CHECK(t1.text()=="Xh");
+
+  // A click focuses a focusable control.
+  cb.focus(true);
+  serialized_event click; click.type = event_type::click;
+  t1.dispatch(click); CHECK(t1.focused() && !cb.focused());
+}
+
+TEST(keyboard_focus_events_and_disabled_skip) {
+  auto root = make<cppux::div>();
+  auto& a = create<textbox>(); root->add(a);
+  auto& b = create<textbox>(); root->add(b);
+  auto& c = create<button>("c"); root->add(c);
+
+  int focus_events = 0, blur_events = 0;
+  a.on(event_type::focus, [&](const serialized_event&){ ++focus_events; });
+  a.on(event_type::blur,  [&](const serialized_event&){ ++blur_events; });
+  a.focus_self(); CHECK(focus_events==1 && blur_events==0);
+  b.focus_self(); CHECK(blur_events==1);
+  a.focus_self(); CHECK(focus_events==2);
+
+  c.disabled(true);
+  serialized_event tab; tab.type = event_type::key_down; tab.key_code = uint16_t(key::tab);
+  a.focus_self();
+  CHECK(root->dispatch_key(tab)); CHECK(b.focused());     // skips the disabled button
+  CHECK(root->dispatch_key(tab)); CHECK(a.focused());     // wraps back to the first
+}
+
+TEST(menu_and_tabs_keyboard_navigation) {
+  auto root = make<cppux::div>();
+  auto& mn = create<menu>(); root->add(mn);
+  auto& m1 = create<menu_item>("one"); mn.add(m1);
+  auto& m2 = create<menu_item>("two"); mn.add(m2);
+  auto& m3 = create<menu_item>("three"); mn.add(m3);
+  serialized_event down; down.type = event_type::key_down; down.key_code = uint16_t(key::down);
+  serialized_event up;   up.type   = event_type::key_down; up.key_code   = uint16_t(key::up);
+  m1.focus_self();
+  CHECK(root->dispatch_key(down)); CHECK(m2.focused());
+  CHECK(root->dispatch_key(up));   CHECK(m1.focused());
+  CHECK(root->dispatch_key(up));   CHECK(m3.focused());   // wraps
+
+  auto& ts = create<tabs>(); root->add(ts);
+  auto& t1 = create<tab>("a"); ts.add(t1);
+  auto& t2 = create<tab>("b"); ts.add(t2);
+  t1.selected(true); t1.focus_self();
+  serialized_event right; right.type = event_type::key_down; right.key_code = uint16_t(key::right);
+  CHECK(root->dispatch_key(right));
+  CHECK(t2.focused() && t2.selected() && !t1.selected());
+}
+
 int main(){ std::printf("CPPUX %s test suite (%s)\n\n", CPPUX_VERSION, CPPUX_OS_NAME); return tl::run(); }
