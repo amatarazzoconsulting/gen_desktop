@@ -1,5 +1,6 @@
 """Cross-field semantics for kinds, boards, interaction, state, context, libraries."""
 from __future__ import annotations
+import re
 from .paths import runtime_path_ok
 from .toolchain import TRIPLES
 from . import board as boardmod, interaction as imod, state as smod, libs
@@ -17,6 +18,10 @@ def validate_semantic(doc, report, args=None):
     arch = (t.get("arch") or getattr(args, "arch", None)
             or (doc.get("board") or {}).get("arch") or "x86_64")
 
+    name = (doc.get("metadata") or {}).get("name")
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", name) or ".." in name:
+        report.error("E020", "metadata.name must be 1-64 characters of [A-Za-z0-9._-] "
+                             "and may not contain '..' or path separators")
     if arch not in TRIPLES: report.error("E220", f"unsupported arch '{arch}'")
     if role == "shell" and platform in ("windows","macos"):
         report.error("E210", "shell role is Linux-only")

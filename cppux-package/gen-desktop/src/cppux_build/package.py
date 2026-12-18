@@ -1,8 +1,9 @@
 """Delivery packages. Required tools are gated; missing is fatal unless --download."""
 from __future__ import annotations
-import json, shutil, tarfile, zipfile
+import json, re, shutil, tarfile, zipfile
 from pathlib import Path
 from .errors import CppuxError
+from .codegen import cpp_identifier
 from . import deps
 
 FORMATS = ["cxpkg","tar","zip","deb","rpm","appimage","flatpak","snap",
@@ -14,10 +15,20 @@ ARCH_MAP = {"x86_64":"amd64","i686":"i386","aarch64":"arm64","armv7":"armhf",
             "riscv64":"riscv64","ppc64le":"ppc64el","s390x":"s390x"}
 
 
+def _binary(doc) -> str:
+    """The executable name emitted by the compiler (identifier-safe)."""
+    return cpp_identifier(doc["metadata"]["name"])
+
+
 def make(fmt, out: Path, doc, args, log):
     if fmt not in FORMATS: raise CppuxError("E901", f"unknown package format '{fmt}'", 8)
     deps.require(TOOLS.get(fmt, []), args, log, f"{fmt} packaging")
     name = doc["metadata"]["name"]; ver = doc["metadata"].get("version","1.0.0")
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", name) or ".." in name:
+        raise CppuxError("E020", "metadata.name is not a safe component name", 1)
+    exe = out/"bin"/_binary(doc)
+    if not exe.is_file():
+        raise CppuxError("E900", f"missing executable '{exe}'; run build first", 8)
     pkg = out/"package"; pkg.mkdir(parents=True, exist_ok=True)
     return globals()["_"+fmt](name, ver, out, pkg, out/"bin", out/"resources", doc, args, log)
 
@@ -67,7 +78,8 @@ Description: {doc['metadata'].get('description', name)}
 """)
     (root/"usr/bin").mkdir(parents=True, exist_ok=True)
     (root/f"usr/share/{name}").mkdir(parents=True, exist_ok=True)
-    shutil.copy2(b/name, root/"usr/bin"/name)
+    bin_name = _binary(doc)
+    shutil.copy2(b/bin_name, root/"usr/bin"/bin_name)
     shutil.copytree(r, root/f"usr/share/{name}", dirs_exist_ok=True)
     if (out/"deploy"/f"{name}.service").exists():
         (root/"lib/systemd/system").mkdir(parents=True, exist_ok=True)
@@ -89,10 +101,10 @@ License: MIT
 {doc['metadata'].get('description', name)}
 %install
 mkdir -p %{{buildroot}}/usr/bin %{{buildroot}}/usr/share/{name}
-cp {b/name} %{{buildroot}}/usr/bin/
+cp {b/_binary(doc)} %{{buildroot}}/usr/bin/
 cp -r {r}/* %{{buildroot}}/usr/share/{name}/
 %files
-/usr/bin/{name}
+/usr/bin/{_binary(doc)}
 /usr/share/{name}
 """)
     if log.run(f"{_tool('rpmbuild',args)} -bb {spec}", pkg) != 0:
@@ -103,11 +115,12 @@ cp -r {r}/* %{{buildroot}}/usr/share/{name}/
 def _appimage(name,ver,out,pkg,b,r,doc,args,log):
     ad = pkg/"AppDir"; (ad/"usr/bin").mkdir(parents=True, exist_ok=True)
     (ad/"usr/share"/name).mkdir(parents=True, exist_ok=True)
-    shutil.copy2(b/name, ad/"usr/bin"/name)
+    bin_name = _binary(doc)
+    shutil.copy2(b/bin_name, ad/"usr/bin"/bin_name)
     shutil.copytree(r, ad/"usr/share"/name, dirs_exist_ok=True)
     (ad/f"{name}.desktop").write_text(
-        f"[Desktop Entry]\nType=Application\nName={name}\nExec={name}\nIcon={name}\nCategories=Utility;\n")
-    (ad/"AppRun").write_text(f'#!/bin/sh\nHERE=$(dirname "$(readlink -f "$0")")\nexec "$HERE/usr/bin/{name}" "$@"\n')
+        f"[Desktop Entry]\nType=Application\nName={name}\nExec={_binary(doc)}\nIcon={name}\nCategories=Utility;\n")
+    (ad/"AppRun").write_text(f'#!/bin/sh\nHERE=$(dirname "$(readlink -f "$0")")\nexec "$HERE/usr/bin/{_binary(doc)}" "$@"\n')
     (ad/"AppRun").chmod(0o755)
     p = pkg/f"{name}-{ver}-{args.arch}.AppImage"
     if log.run(f"{_tool('appimagetool',args)} {ad} {p}", pkg) != 0:
@@ -125,7 +138,7 @@ def _flatpak(name,ver,out,pkg,b,r,doc,args,log):
         "modules":[{"name":name,"buildsystem":"simple",
                     "build-commands":[f"install -D {name} /app/bin/{name}",
                                       f"cp -r resources /app/share/{name}"],
-                    "sources":[{"type":"file","path":str(b/name)},
+                    "sources":[{"type":"file","path":str(b/_binary(doc))},
                                {"type":"dir","path":str(r),"dest":"resources"}]}]}, indent=2))
     if log.run(f"{_tool('flatpak-builder',args)} --force-clean build-flatpak {mf}", pkg) != 0:
         raise CppuxError("E905","flatpak-builder failed",8)
@@ -200,14 +213,15 @@ def _msi(name,ver,out,pkg,b,r,doc,args,log):
 def _macapp(name,ver,out,pkg,b,r,doc,args,log):
     app = pkg/f"{name}.app"; mac = app/"Contents/MacOS"; rs = app/"Contents/Resources"
     mac.mkdir(parents=True, exist_ok=True); rs.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(b/name, mac/name); shutil.copytree(r, rs, dirs_exist_ok=True)
+    bin_name = _binary(doc)
+    shutil.copy2(b/bin_name, mac/bin_name); shutil.copytree(r, rs, dirs_exist_ok=True)
     (app/"Contents/Info.plist").write_text(f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>CFBundleName</key><string>{name}</string>
 <key>CFBundleIdentifier</key><string>org.cppux.{name}</string>
 <key>CFBundleVersion</key><string>{ver}</string>
-<key>CFBundleExecutable</key><string>{name}</string>
+<key>CFBundleExecutable</key><string>{_binary(doc)}</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

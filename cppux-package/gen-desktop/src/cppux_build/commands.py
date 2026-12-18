@@ -1,6 +1,7 @@
 """Auxiliary commands."""
 from __future__ import annotations
 import json
+import struct
 from pathlib import Path
 from .errors import EXIT_OK, CppuxError
 from . import deps
@@ -52,7 +53,15 @@ def do_component(args):
 def do_dis(args):
     from .cx.bytecode import read
     from .cx.disasm import disassemble
-    print(disassemble(read(Path(args.file).read_bytes())))
+    p = Path(args.file)
+    try:
+        data = p.read_bytes()
+    except OSError as e:
+        raise CppuxError("E404", f"cannot read bytecode '{p}': {e.strerror or e}", 6) from e
+    try:
+        print(disassemble(read(data)))
+    except (ValueError, IndexError, struct.error) as e:
+        raise CppuxError("E405", f"malformed bytecode '{p}': {e}", 6) from e
     return EXIT_OK
 
 
@@ -63,8 +72,13 @@ def do_bytecode(args):
     from .cx.bytecode import write
     from .imports import collect
     from .errors import Report
-    p = Path(args.script); st = parse(p.read_text(), str(p))
-    rep = Report(); analyze(st, "application", True, {}, rep, str(p), "vm")
+    p = Path(args.script)
+    try:
+        text = p.read_text()
+    except OSError as e:
+        raise CppuxError("E404", f"cannot read script '{p}': {e.strerror or e}", 6) from e
+    st = parse(text, str(p))
+    rep = Report(); analyze(st, args.role, args.app, {}, rep, str(p), "vm")
     if rep.errors:
         for d in rep.errors: print(d)
         return 1

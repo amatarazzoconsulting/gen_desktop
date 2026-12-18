@@ -111,6 +111,59 @@ class RegressionTests(unittest.TestCase):
             artifact.write_bytes(b"archive")
             self.assertEqual(_find_cppux_library(root, "linux"), artifact)
 
+    def test_svg_paths_with_arcs_and_smooth_curves_parse(self):
+        from cppux_build import material
+        from cppux_build.assets import _svg_path, rasterize
+        for name, path in material.FALLBACK.items():
+            polys = _svg_path(f'<svg><path d="{path}"/></svg>')
+            self.assertTrue(polys, name)
+            self.assertTrue(all(len(poly) >= 3 for poly in polys), name)
+            coverage = rasterize(polys, 16.0)
+            self.assertEqual(len(coverage), 16 * 16)
+            self.assertGreater(max(coverage), 0, name)
+
+    def test_material_icons_do_not_require_a_material_tag(self):
+        import tempfile
+        from types import SimpleNamespace
+        from cppux_build import assets
+        spec = SimpleNamespace(name="icons", kind="material", source="material:rounded",
+                               options={"sizes": [16.0]}, resolved=None)
+        manifest = {"assets": [], "budget_bytes": 0}
+        with tempfile.TemporaryDirectory() as td:
+            res = Path(td) / "resources"
+            for d in ("icons", "images", "sounds"):
+                (res / d).mkdir(parents=True)
+            assets._icons(spec, res, {"cache_dir": td, "material_offline": True}, manifest)
+            self.assertEqual(manifest["assets"][0]["material_tag"], "v1.0.0")
+            self.assertEqual(manifest["assets"][0]["sizes"], [16])
+
+    def test_unsafe_component_names_are_rejected(self):
+        report = Report()
+        validate_semantic({"metadata": {"name": "../escape"}, "kind": "full_desktop",
+                           "target": {}}, report, None)
+        self.assertTrue(any(d.code == "E020" for d in report.errors))
+
+    def test_package_requires_a_built_executable(self):
+        import tempfile
+        from cppux_build.package import make
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td)
+            (out / "bin").mkdir()
+            args = type("A", (), {"download": None, "arch": "x86_64"})()
+            with self.assertRaises(CppuxError) as ctx:
+                make("cxpkg", out, {"metadata": {"name": "demo"}, "kind": "full_desktop"},
+                     args, None)
+            self.assertEqual(ctx.exception.diag.code, "E900")
+
+    def test_vm_bytecode_uses_resolved_import_specs(self):
+        from cppux_build.cx.parser import parse
+        from cppux_build.imports import collect
+        from cppux_build.cx.compiler import compile_module
+        st = parse('from "lib::ui" import ui\n', "test.cx")
+        specs = {s.name: s for s in collect(st)}
+        mod = compile_module("demo", st, specs)
+        self.assertTrue(mod.imports)
+
     def test_cppux_windows_import_library_is_found(self):
         import tempfile
         from pathlib import Path

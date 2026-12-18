@@ -1,13 +1,14 @@
 """Boot/deployment artifacts, board-aware."""
 from __future__ import annotations
 from pathlib import Path
+from .codegen import cpp_identifier
 
 
 def emit_boot(doc, out: Path, args):
     if args.boot == "none": return
     name = doc["metadata"]["name"]
     deploy = out/"deploy"; deploy.mkdir(parents=True, exist_ok=True)
-    exe = f"/opt/cppux/bin/{name}"
+    exe = f"/opt/cppux/bin/{cpp_identifier(name)}"
     board = doc.get("board") or {}
     env = []
     if args.host=="qt" and args.qpa:
