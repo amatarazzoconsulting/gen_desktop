@@ -111,8 +111,19 @@ public:
   element& operator<<(const char* s) { return *this << std::string(s); }
   void insert(const std::string&); void erase_left(); void erase_right();
   void cursor_left(); void cursor_right();
+  void cursor_home() { cursor_ = 0; }
+  void cursor_end() { cursor_ = int(text_.size()); }
   void focus(bool f); bool focused() const { return focus_; }
+  bool focusable() const { return focusable_; }
+  element& focusable(bool f) { focusable_ = f; return *this; }
   void disabled(bool d) { disabled_=d; } bool disabled() const { return disabled_; }
+
+  // ---- keyboard focus ----
+  element* root();
+  element* focus_next(bool backward = false);   ///< Tab / Shift+Tab traversal
+  void focus_self();                            ///< focus this, clearing the tree
+  bool dispatch_key(const serialized_event& e); ///< Tab traversal + route to focus
+  virtual bool key_press(const serialized_event& e) { return false; }
 
   // ---- events ----
   element& on(event_type t, handler h) { handlers_[t]=std::move(h); return *this; }
@@ -140,7 +151,7 @@ private:
   rect box_{};
   text::layout_result text_layout_;
   int cursor_ = 0;
-  bool focus_ = false, disabled_ = false;
+  bool focus_ = false, disabled_ = false, focusable_ = false;
   friend class element_arena;
 };
 
@@ -185,11 +196,14 @@ class div : public element { public: div() : element("div") { attr(display(displ
 class span : public element { public: span() : element("span") { attr(display(display_type::inline_)); } };
 class button : public element { public: explicit button(const std::string& l="") : element("button") {
   attr(display(display_type::inline_block), padding(8_px), bg(color::blue()), fg(color::white()),
-       radius(4_px), cursor(cursor_type::hand)); if(!l.empty()) text(l);} };
+       radius(4_px), cursor(cursor_type::hand)); focusable(true);
+  if(!l.empty()) text(l);} };
 class textbox : public element { public: explicit textbox(const std::string& ph="") : element("textbox") {
   attr(display(display_type::inline_block), padding(8_px), border(border_style::solid),
        border_color(color::gray()), bg(color::white()), width(200_px), cursor(cursor_type::text));
+  focusable(true);
   if(!ph.empty()) attr(placeholder(ph)); }
+  bool key_press(const serialized_event& e) override;
   std::string value() const { return text(); } void value(const std::string& v){ text(v); } };
 #undef CPPUX_ELEMENT
 
@@ -199,6 +213,7 @@ class label : public element { public: explicit label(const std::string& t="") :
 
 class link : public element { public: explicit link(const std::string& t="") : element("a") {
   attr(display(display_type::inline_), fg(color::blue()), cursor(cursor_type::hand));
+  focusable(true);
   if(!t.empty()) text(t);}
   element& url(const std::string& u){ url_=u; return *this; }
   const std::string& url() const { return url_; }
@@ -209,7 +224,9 @@ class textarea : public element { public: explicit textarea(const std::string& p
        border_color(color::gray()), bg(color::white()), width(240_px), height(96_px),
        cursor(cursor_type::text));
   css().text_opts.wrap = text::wrap_mode::word;
+  focusable(true);
   if(!ph.empty()) attr(placeholder(ph)); }
+  bool key_press(const serialized_event& e) override;
   std::string value() const { return text(); } void value(const std::string& v){ text(v); } };
 
 class list : public element { public: list() : element("ul") {
@@ -228,42 +245,46 @@ class CPPUX_API separator : public element { public: separator() : element("hr")
 class CPPUX_API checkbox : public element { public: checkbox() : element("checkbox") {
   attr(display(display_type::inline_block), width(16_px), height(16_px), radius(3_px),
        border(border_style::solid), border_color(color::gray()), bg(color::white()),
-       cursor(cursor_type::hand)); }
+       cursor(cursor_type::hand)); focusable(true); }
   bool checked() const { return checked_; }
   checkbox& checked(bool c){ checked_=c; return *this; }
   void paint(painter& p) override;
   bool dispatch(const serialized_event& e) override;
+  bool key_press(const serialized_event& e) override;
 private: bool checked_ = false;
 };
 
 class CPPUX_API radio : public element { public: radio() : element("radio") {
   attr(display(display_type::inline_block), width(16_px), height(16_px), radius(8_px),
        border(border_style::solid), border_color(color::gray()), bg(color::white()),
-       cursor(cursor_type::hand)); }
+       cursor(cursor_type::hand)); focusable(true); }
   bool checked() const { return checked_; }
   radio& checked(bool c){ checked_=c; return *this; }
   void paint(painter& p) override;
   bool dispatch(const serialized_event& e) override;
+  bool key_press(const serialized_event& e) override;
 private: bool checked_ = false;
 };
 
 class CPPUX_API toggle : public element { public: toggle() : element("toggle") {
   attr(display(display_type::inline_block), width(40_px), height(22_px), bg(color(0x9AA0A6)),
-       cursor(cursor_type::hand)); }
+       cursor(cursor_type::hand)); focusable(true); }
   bool checked() const { return checked_; }
   toggle& checked(bool c){ checked_=c; return *this; }
   void paint(painter& p) override;
   bool dispatch(const serialized_event& e) override;
+  bool key_press(const serialized_event& e) override;
 private: bool checked_ = false;
 };
 
 class CPPUX_API slider : public element { public: slider() : element("slider") {
   attr(display(display_type::inline_block), width(200_px), height(20_px),
-       cursor(cursor_type::hand)); }
+       cursor(cursor_type::hand)); focusable(true); }
   double value() const { return value_; }
   slider& value(double v){ value_ = v<0?0:(v>1?1:v); return *this; }
   void paint(painter& p) override;
   bool dispatch(const serialized_event& e) override;
+  bool key_press(const serialized_event& e) override;
 private: double value_ = 0.0;
 };
 
@@ -273,6 +294,102 @@ class CPPUX_API progress : public element { public: progress() : element("progre
   progress& value(double v){ value_ = v<0?0:(v>1?1:v); return *this; }
   void paint(painter& p) override;
 private: double value_ = 0.0;
+};
+
+// ---- remaining content, navigation and form elements ---------------------
+class image : public element { public: explicit image(const std::string& alt="") : element("img") {
+  attr(display(display_type::inline_block), width(120_px), height(80_px), bg(color(0xE8EAED)),
+       border(border_style::solid), border_color(color::gray()));
+  if(!alt.empty()) text(alt);} };
+
+class icon : public element { public: explicit icon(const std::string& glyph="") : element("icon") {
+  attr(display(display_type::inline_), width(16_px), height(16_px), font_size(14_px),
+       text_alignment(text_align::center)); if(!glyph.empty()) text(glyph);} };
+
+class badge : public element { public: explicit badge(const std::string& t="") : element("badge") {
+  attr(display(display_type::inline_block), padding(2_px), radius(8_px), bg(color(0x2F6FEB)),
+       fg(color::white()), font_size(12_px)); if(!t.empty()) text(t);} };
+
+class card : public element { public: card() : element("card") {
+  attr(display(display_type::block), padding(12_px), radius(8_px), border(border_style::solid),
+       border_color(color(0xD0D4DA)), bg(color::white())); } };
+
+class tooltip : public element { public: explicit tooltip(const std::string& t="") : element("tooltip") {
+  attr(display(display_type::block), padding(4_px), radius(4_px), bg(color(0x3C4043)),
+       fg(color::white()), font_size(12_px)); if(!t.empty()) text(t);} };
+
+class dialog : public element { public: explicit dialog(const std::string& t="") : element("dialog") {
+  attr(display(display_type::block), padding(16_px), radius(8_px), border(border_style::solid),
+       border_color(color(0xD0D4DA)), bg(color::white()), width(320_px));
+  if(!t.empty()) text(t);} };
+
+class spinner : public element { public: spinner() : element("spinner") {
+  attr(display(display_type::inline_block), width(20_px), height(20_px)); }
+  void paint(painter& p) override; };
+
+class table : public element { public: table() : element("table") {
+  attr(display(display_type::block), width(100_pct)); } };
+class table_row : public element { public: table_row() : element("tr") {
+  attr(display(display_type::flex), flex_direction(flex_dir::row)); } };
+class table_cell : public element { public: explicit table_cell(const std::string& t="") : element("td") {
+  attr(display(display_type::block), padding(6_px), border(border_style::solid),
+       border_color(color(0xE0E0E0))); if(!t.empty()) text(t);} };
+
+// A compact single-choice control. Keyboard: up/down/home/end change selection.
+class CPPUX_API dropdown : public element {
+public:
+  explicit dropdown(std::vector<std::string> opts = {}) : element("select") {
+    attr(display(display_type::inline_block), padding(6_px), border(border_style::solid),
+         border_color(color::gray()), bg(color::white()), cursor(cursor_type::hand));
+    focusable(true);
+    if (!opts.empty()) options(std::move(opts));
+  }
+  dropdown& options(std::vector<std::string> opts) {
+    options_ = std::move(opts);
+    const int n = int(options_.size());
+    if (selected_ >= n) selected_ = n > 0 ? n-1 : 0;
+    sync(); return *this;
+  }
+  const std::vector<std::string>& options() const { return options_; }
+  int selected() const { return selected_; }
+  dropdown& select_index(int i) {
+    const int n = int(options_.size());
+    selected_ = n == 0 ? 0 : (i < 0 ? 0 : (i >= n ? n-1 : i));
+    sync(); return *this;
+  }
+  std::string value() const {
+    return selected_ >= 0 && selected_ < int(options_.size()) ? options_[size_t(selected_)] : std::string();
+  }
+  bool key_press(const serialized_event& e) override;
+private:
+  void sync() { text(value()); }
+  std::vector<std::string> options_;
+  int selected_ = 0;
+};
+
+class menu : public element { public: menu() : element("menu") {
+  attr(display(display_type::block), padding(4_px), bg(color::white()), border(border_style::solid),
+       border_color(color(0xD0D4DA)), radius(6_px)); } };
+class menu_item : public element { public: explicit menu_item(const std::string& t="") : element("menuitem") {
+  attr(display(display_type::block), padding(6_px), cursor(cursor_type::hand)); focusable(true);
+  if(!t.empty()) text(t);}
+  bool key_press(const serialized_event& e) override; };
+
+class tabs : public element { public: tabs() : element("tabs") {
+  attr(display(display_type::flex), flex_direction(flex_dir::row), gap(4_px)); } };
+class CPPUX_API tab : public element {
+public:
+  explicit tab(const std::string& t="") : element("tab") {
+    attr(display(display_type::inline_block), padding(8_px), cursor(cursor_type::hand),
+         border(border_style::solid), border_color(color(0xD0D4DA)));
+    focusable(true); if(!t.empty()) text(t);
+  }
+  bool selected() const { return selected_; }
+  tab& selected(bool s);
+  bool dispatch(const serialized_event& e) override;
+  bool key_press(const serialized_event& e) override;
+private:
+  bool selected_ = false;
 };
 
 // ---- arena: create<T>() returns a reference, add() adopts it. No double free. ----
