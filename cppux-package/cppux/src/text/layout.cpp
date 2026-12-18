@@ -138,8 +138,13 @@ layout_result layout_text(std::string_view utf8,
       }
       w = next; last_fit = e + 1;
       if (items[e].space) ++spaces;
-      bool opportunity = items[e].break_after ||
-                         (e+1 < items.size() && items[e+1].break_before);
+      bool opportunity;
+      if (opt.wrap == wrap_mode::character) {
+        opportunity = true;              // every glyph is a break point
+      } else {
+        opportunity = items[e].break_after ||
+                      (e+1 < items.size() && items[e+1].break_before);
+      }
       if (opportunity) { brk = e + 1; w_at_brk = w; spaces_at_brk = spaces; }
     }
     if (e >= items.size()) { e = items.size(); w_at_brk = w; spaces_at_brk = spaces; }
