@@ -232,6 +232,7 @@ class CPPUX_API checkbox : public element { public: checkbox() : element("checkb
   bool checked() const { return checked_; }
   checkbox& checked(bool c){ checked_=c; return *this; }
   void paint(painter& p) override;
+  bool dispatch(const serialized_event& e) override;
 private: bool checked_ = false;
 };
 
@@ -242,6 +243,7 @@ class CPPUX_API radio : public element { public: radio() : element("radio") {
   bool checked() const { return checked_; }
   radio& checked(bool c){ checked_=c; return *this; }
   void paint(painter& p) override;
+  bool dispatch(const serialized_event& e) override;
 private: bool checked_ = false;
 };
 
@@ -251,6 +253,7 @@ class CPPUX_API toggle : public element { public: toggle() : element("toggle") {
   bool checked() const { return checked_; }
   toggle& checked(bool c){ checked_=c; return *this; }
   void paint(painter& p) override;
+  bool dispatch(const serialized_event& e) override;
 private: bool checked_ = false;
 };
 
@@ -260,6 +263,7 @@ class CPPUX_API slider : public element { public: slider() : element("slider") {
   double value() const { return value_; }
   slider& value(double v){ value_ = v<0?0:(v>1?1:v); return *this; }
   void paint(painter& p) override;
+  bool dispatch(const serialized_event& e) override;
 private: double value_ = 0.0;
 };
 
