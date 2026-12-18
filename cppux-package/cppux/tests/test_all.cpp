@@ -573,4 +573,20 @@ TEST(control_elements_paint_accent) {
   CHECK(blue);
 }
 
+TEST(character_wrap_breaks_inside_words) {
+  auto& fm = font_manager::instance();
+  font_request r; r.size_px = 16; r.families = {"__mono__"};
+  auto rf = fm.resolve(r);
+  render_options o; o.font_size_px = 16; o.wrap = wrap_mode::character;
+  layout_constraints c; c.max_width = 68; c.origin = {0,0,68,0};
+  auto L = layout_text("hello world", rf, o, c);
+  CHECK(L.lines.size() > 1);
+  for (auto& l : L.lines) CHECK(l.width <= 68.0 + 1e-6);
+
+  o.wrap = wrap_mode::word;            // word wrap breaks at the space instead
+  auto Wl = layout_text("hello world", rf, o, c);
+  CHECK(Wl.lines.size() > 1);
+  CHECK(L.lines[0].width > Wl.lines[0].width);
+}
+
 int main(){ std::printf("CPPUX %s test suite (%s)\n\n", CPPUX_VERSION, CPPUX_OS_NAME); return tl::run(); }
