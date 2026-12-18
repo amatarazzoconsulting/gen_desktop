@@ -222,3 +222,43 @@ class RegressionTests(unittest.TestCase):
             (root / "cppux" / "host.hpp").write_text("// runtime\n")
             args = type("A", (), {"include_path": [str(root)]})()
             check_runtime(args, "aot")
+    def test_aot_emitter_uses_cx_namespace_for_script_helpers(self):
+        from cppux_build.cx.parser import parse
+        from cppux_build.cx.emitter import emit
+        src = (
+            'from "lib::ui" import ui\n'
+            'on boot:\n'
+            '    ui.toast(f"hi {ui.title}")\n'
+            '    xs = [1, 2, 3]\n'
+            '    for i in xs:\n'
+            '        ui.set("a", i)\n'
+        )
+        st = parse(src, "test.cx")
+        out = emit("demo", st, {}, False)
+        self.assertIn("using cx::value;", out)
+        self.assertIn("using cx::truthy;", out)
+        self.assertIn("cx::method(", out)
+        self.assertIn("cx::attr(", out)
+        self.assertIn("cx::fmt(", out)
+        self.assertIn("cx::items(", out)
+        self.assertNotIn("cppux::value", out)
+        self.assertNotIn("cppux::method", out)
+        # The native application facade is not part of the scripting layer.
+        self.assertIn("cppux::client_app&", out)
+
+    def test_aot_emitter_uses_cx_for_async_and_errors(self):
+        from cppux_build.cx.parser import parse
+        from cppux_build.cx.emitter import emit
+        src = (
+            'from "lib::ui" import ui\n'
+            'def load():\n'
+            '    try:\n'
+            '        r = await ui.fetch()\n'
+            '    except as e:\n'
+            '        ui.log(e)\n'
+        )
+        out = emit("demo", parse(src, "test.cx"), {}, False)
+        self.assertIn("cx::task<", out)
+        self.assertIn("cx::host_error", out)
+        self.assertNotIn("cppux::task", out)
+        self.assertNotIn("cppux::host_error", out)

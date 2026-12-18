@@ -81,7 +81,7 @@ int main(int argc, char** argv) {
 
 Compile-definition encodings (`codegen.py`): `CPPUX_ROLE` application=0 shell=1 appliance=2 · `CPPUX_RENDER` auto=0 x11=1 wayland=2 win32=3 cocoa=4 headless=5 remote=6 eink=7 qt=8 gtk=9 drm=10 · `CPPUX_GPU` none=0 gl=1 vulkan=2 · `CPPUX_CONTROLS` painted=0 native=1 hybrid=2 · `CPPUX_SCRIPT_MODE` aot=0 vm=1 hybrid=2 · `CPPUX_KIND` = kind index (manual §13) · interaction/state/VM defines as documented in the manual.
 
-The runtime facade (`cppux::application`, `cppux::client_app`, `cppux::value`, `cppux::host`, `cppux::vm`) is a **contract**: those headers ship with the `libcppux` runtime distribution, not this repository. The bundled native library ([cppux.md](cppux.md)) provides the UI/rendering implementation and is linked via `--cppux-source`.
+The runtime facade (`cppux::application`, `cppux::client_app`, `cppux::host`, `cppux::vm`, and the scripting layer `cx::value` with its helpers) is a **contract**: those headers ship with the `libcppux` runtime distribution, not this repository. The bundled native library ([cppux.md](cppux.md)) provides the UI/rendering implementation and is linked via `--cppux-source`.
 
 ## 4. Security hardening (current tree)
 

@@ -156,14 +156,14 @@ target_link_libraries({name} PRIVATE cppux)
 def consumer_bridge(spec):
     methods = []
     for sig in spec.signatures:
-        ps = ", ".join(f"cppux::value {p}" for p in sig.params)
+        ps = ", ".join(f"cx::value {p}" for p in sig.params)
         args = ", ".join(sig.params)
         if sig.callback:
-            methods.append(f'''  cppux::awaitable<cppux::value> {sig.name}({ps}) {{
+            methods.append(f'''  cx::awaitable<cx::value> {sig.name}({ps}) {{
     return cppux::host::make_awaitable(lib_, "cx_{sig.name}", {args});
   }}''')
         else:
-            methods.append(f'''  cppux::value {sig.name}({ps}) {{
+            methods.append(f'''  cx::value {sig.name}({ps}) {{
     return cppux::host::call_sync(lib_, "cx_{sig.name}", {args});
   }}''')
     desc = json.dumps({s.name: (f"({','.join(s.params)})->{s.ret}" +
