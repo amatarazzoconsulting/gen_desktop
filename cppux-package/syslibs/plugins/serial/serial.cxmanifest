@@ -1,0 +1,45 @@
+{
+  "name": "serial",
+  "abi": 1,
+  "kind": "library",
+  "level": "L3",
+  "group": "industrial",
+  "capability": "serial",
+  "platforms": [
+    "linux",
+    "windows",
+    "mobile"
+  ],
+  "backends": {
+    "linux": "termios/SocketCAN",
+    "windows": "COM/vendor",
+    "mobile": "termios/SocketCAN"
+  },
+  "async": [
+    "read",
+    "read_registers",
+    "write_register"
+  ],
+  "universal": [
+    "available",
+    "caps",
+    "backend",
+    "version"
+  ],
+  "entry_points": {
+    "ports": "(...)->any",
+    "open": "(...)->any",
+    "write": "(...)->any",
+    "read": "(...)->any cb(any,string)",
+    "close": "(...)->any",
+    "modbus_tcp": "(...)->any",
+    "read_registers": "(...)->any cb(any,string)",
+    "write_register": "(...)->any cb(any,string)",
+    "can_open": "(...)->any",
+    "can_send": "(...)->any",
+    "available": "()->bool",
+    "caps": "()->record",
+    "backend": "()->string",
+    "version": "()->string"
+  }
+}

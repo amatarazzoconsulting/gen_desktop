@@ -1,0 +1,48 @@
+{
+  "name": "gfx",
+  "abi": 1,
+  "kind": "library",
+  "level": "L3",
+  "group": "media",
+  "capability": "fs.write",
+  "platforms": [
+    "linux",
+    "windows",
+    "macos",
+    "mobile"
+  ],
+  "backends": {
+    "linux": "portable",
+    "windows": "portable",
+    "macos": "portable",
+    "mobile": "portable"
+  },
+  "async": [
+    "render_async"
+  ],
+  "universal": [
+    "available",
+    "caps",
+    "backend",
+    "version"
+  ],
+  "entry_points": {
+    "path_new": "(...)->any",
+    "move_to": "(...)->any",
+    "line_to": "(...)->any",
+    "cubic_to": "(...)->any",
+    "arc": "(...)->any",
+    "close": "(...)->any",
+    "bounds": "(...)->any",
+    "to_svg": "(...)->any",
+    "contains": "(...)->any",
+    "area": "(...)->any",
+    "rasterize": "(...)->any",
+    "render_async": "(...)->any cb(any,string)",
+    "save_png": "(...)->any",
+    "available": "()->bool",
+    "caps": "()->record",
+    "backend": "()->string",
+    "version": "()->string"
+  }
+}

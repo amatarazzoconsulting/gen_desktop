@@ -1,0 +1,39 @@
+{
+  "name": "audio",
+  "abi": 1,
+  "kind": "library",
+  "level": "L0",
+  "group": "foundation",
+  "capability": null,
+  "platforms": [
+    "linux",
+    "windows",
+    "macos",
+    "mobile"
+  ],
+  "backends": {
+    "linux": "PipeWire/ALSA",
+    "windows": "WASAPI",
+    "macos": "CoreAudio",
+    "mobile": "ALSA/UCM"
+  },
+  "async": [],
+  "universal": [
+    "available",
+    "caps",
+    "backend",
+    "version"
+  ],
+  "entry_points": {
+    "play": "(...)->any",
+    "stop": "(...)->any",
+    "volume": "(...)->any",
+    "set_volume": "(...)->any",
+    "devices": "(...)->any",
+    "output_device": "(...)->any",
+    "available": "()->bool",
+    "caps": "()->record",
+    "backend": "()->string",
+    "version": "()->string"
+  }
+}

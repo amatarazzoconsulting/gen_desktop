@@ -1,0 +1,47 @@
+{
+  "name": "ai",
+  "abi": 1,
+  "kind": "library",
+  "level": "L3",
+  "group": "data",
+  "capability": "ai",
+  "platforms": [
+    "linux",
+    "windows",
+    "macos",
+    "mobile"
+  ],
+  "backends": {
+    "linux": "socket client",
+    "windows": "socket client",
+    "macos": "socket client",
+    "mobile": "socket client"
+  },
+  "async": [
+    "confirm",
+    "edit",
+    "send"
+  ],
+  "universal": [
+    "available",
+    "caps",
+    "backend",
+    "version"
+  ],
+  "entry_points": {
+    "send": "(...)->any cb(any,string)",
+    "edit": "(...)->any cb(any,string)",
+    "confirm": "(...)->any cb(any,string)",
+    "cancel": "(...)->any",
+    "enable": "(...)->any",
+    "enabled": "(...)->any",
+    "on_text": "(...)->any",
+    "on_ui": "(...)->any",
+    "on_citation": "(...)->any",
+    "on_tool": "(...)->any",
+    "available": "()->bool",
+    "caps": "()->record",
+    "backend": "()->string",
+    "version": "()->string"
+  }
+}

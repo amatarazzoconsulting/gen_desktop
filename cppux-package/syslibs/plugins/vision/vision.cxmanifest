@@ -1,0 +1,39 @@
+{
+  "name": "vision",
+  "abi": 1,
+  "kind": "library",
+  "level": "L2",
+  "group": "media",
+  "capability": "biometrics",
+  "platforms": [
+    "linux",
+    "windows",
+    "macos",
+    "mobile"
+  ],
+  "backends": {
+    "linux": "on-device runtime",
+    "windows": "on-device runtime",
+    "macos": "on-device runtime",
+    "mobile": "NPU runtime"
+  },
+  "async": [
+    "match"
+  ],
+  "universal": [
+    "available",
+    "caps",
+    "backend",
+    "version"
+  ],
+  "entry_points": {
+    "count": "(...)->any",
+    "enroll": "(...)->any",
+    "match": "(...)->any cb(any,string)",
+    "detect": "(...)->any",
+    "available": "()->bool",
+    "caps": "()->record",
+    "backend": "()->string",
+    "version": "()->string"
+  }
+}
