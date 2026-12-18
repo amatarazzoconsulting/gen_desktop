@@ -193,6 +193,84 @@ class textbox : public element { public: explicit textbox(const std::string& ph=
   std::string value() const { return text(); } void value(const std::string& v){ text(v); } };
 #undef CPPUX_ELEMENT
 
+// ---- form / navigation / content elements --------------------------------
+class label : public element { public: explicit label(const std::string& t="") : element("label") {
+  attr(display(display_type::block)); if(!t.empty()) text(t);} };
+
+class link : public element { public: explicit link(const std::string& t="") : element("a") {
+  attr(display(display_type::inline_), fg(color::blue()), cursor(cursor_type::hand));
+  if(!t.empty()) text(t);}
+  element& url(const std::string& u){ url_=u; return *this; }
+  const std::string& url() const { return url_; }
+private: std::string url_; };
+
+class textarea : public element { public: explicit textarea(const std::string& ph="") : element("textarea") {
+  attr(display(display_type::block), padding(8_px), border(border_style::solid),
+       border_color(color::gray()), bg(color::white()), width(240_px), height(96_px),
+       cursor(cursor_type::text));
+  css().text_opts.wrap = text::wrap_mode::word;
+  if(!ph.empty()) attr(placeholder(ph)); }
+  std::string value() const { return text(); } void value(const std::string& v){ text(v); } };
+
+class list : public element { public: list() : element("ul") {
+  attr(display(display_type::block), padding(0_px), margin(0_px)); } };
+
+class list_item : public element { public: explicit list_item(const std::string& t="") : element("li") {
+  attr(display(display_type::block), padding(4_px)); if(!t.empty()) text(t);} };
+
+class CPPUX_API separator : public element { public: separator() : element("hr") {
+  attr(display(display_type::block), width(100_pct), height(1_px), margin(8_px), bg(color::gray())); }
+  void paint(painter& p) override;
+};
+
+// Stateful controls paint their own chrome, so they are meant to be composed
+// with a separate label inside a flex row.
+class CPPUX_API checkbox : public element { public: checkbox() : element("checkbox") {
+  attr(display(display_type::inline_block), width(16_px), height(16_px), radius(3_px),
+       border(border_style::solid), border_color(color::gray()), bg(color::white()),
+       cursor(cursor_type::hand)); }
+  bool checked() const { return checked_; }
+  checkbox& checked(bool c){ checked_=c; return *this; }
+  void paint(painter& p) override;
+private: bool checked_ = false;
+};
+
+class CPPUX_API radio : public element { public: radio() : element("radio") {
+  attr(display(display_type::inline_block), width(16_px), height(16_px), radius(8_px),
+       border(border_style::solid), border_color(color::gray()), bg(color::white()),
+       cursor(cursor_type::hand)); }
+  bool checked() const { return checked_; }
+  radio& checked(bool c){ checked_=c; return *this; }
+  void paint(painter& p) override;
+private: bool checked_ = false;
+};
+
+class CPPUX_API toggle : public element { public: toggle() : element("toggle") {
+  attr(display(display_type::inline_block), width(40_px), height(22_px), bg(color(0x9AA0A6)),
+       cursor(cursor_type::hand)); }
+  bool checked() const { return checked_; }
+  toggle& checked(bool c){ checked_=c; return *this; }
+  void paint(painter& p) override;
+private: bool checked_ = false;
+};
+
+class CPPUX_API slider : public element { public: slider() : element("slider") {
+  attr(display(display_type::inline_block), width(200_px), height(20_px),
+       cursor(cursor_type::hand)); }
+  double value() const { return value_; }
+  slider& value(double v){ value_ = v<0?0:(v>1?1:v); return *this; }
+  void paint(painter& p) override;
+private: double value_ = 0.0;
+};
+
+class CPPUX_API progress : public element { public: progress() : element("progress") {
+  attr(display(display_type::inline_block), width(200_px), height(8_px)); }
+  double value() const { return value_; }
+  progress& value(double v){ value_ = v<0?0:(v>1?1:v); return *this; }
+  void paint(painter& p) override;
+private: double value_ = 0.0;
+};
+
 // ---- arena: create<T>() returns a reference, add() adopts it. No double free. ----
 class CPPUX_API element_arena {
 public:

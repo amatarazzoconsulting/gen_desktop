@@ -444,4 +444,133 @@ TEST(vector_clear_damage_and_rotated_clip) {
   CHECK(px(10,15)[0]>200&&px(10,15)[1]>200&&px(10,15)[2]>200); // outside remains white
 }
 
+// ---------------------------------------------------------------- text options
+TEST(ellipsis_modes_place_marker) {
+  auto& fm = font_manager::instance();
+  font_request r; r.size_px = 16; r.families = {"__mono__"};
+  auto rf = fm.resolve(r);
+  const uint32_t ell_gid = uint32_t(U'\u2026') + 1;
+  render_options o; o.font_size_px = 16; o.wrap = wrap_mode::word; o.max_lines = 1;
+  layout_constraints c; c.max_width = 80; c.origin = {0,0,80,0};
+  const std::string text = "the quick brown fox jumps over the lazy dog";
+
+  o.overflow = overflow_mode::ellipsis_end;
+  auto E = layout_text(text, rf, o, c);
+  CHECK(E.truncated);
+  CHECK(!E.glyphs.empty() && E.glyphs.back().glyph_id == ell_gid);
+
+  o.overflow = overflow_mode::ellipsis_start;
+  auto S = layout_text(text, rf, o, c);
+  CHECK(S.truncated);
+  CHECK(!S.glyphs.empty() && S.glyphs.front().glyph_id == ell_gid);
+
+  o.overflow = overflow_mode::ellipsis_middle;
+  auto M = layout_text(text, rf, o, c);
+  CHECK(M.truncated);
+  bool interior = false;
+  for (size_t i = 1; i + 1 < M.glyphs.size(); ++i)
+    if (M.glyphs[i].glyph_id == ell_gid) interior = true;
+  CHECK(interior);
+}
+
+TEST(hanging_punctuation_excludes_trailing_marks) {
+  auto& fm = font_manager::instance();
+  font_request r; r.size_px = 16; r.families = {"__mono__"};
+  auto rf = fm.resolve(r);
+  render_options o; o.font_size_px = 16; o.wrap = wrap_mode::none;
+  layout_constraints c; c.origin = {0,0,0,0};
+  auto plain = layout_text("hello!", rf, o, c);
+  o.hanging_punctuation = true;
+  auto hang = layout_text("hello!", rf, o, c);
+  CHECK(hang.width < plain.width);
+  CHECK_NEAR(plain.width - hang.width, 16*0.60, 1e-6);   // the '!' advance
+}
+
+// ---------------------------------------------------------------- font raster
+TEST(builtin_rasterizer_honours_render_options) {
+  auto& fm = font_manager::instance();
+  font_request r; r.size_px = 16; r.families = {"__mono__"};
+  auto rf = fm.resolve(r);
+  auto* face = rf->primary.get();
+  CHECK(face != nullptr);
+  raster_spec spec; spec.glyph_id = face->glyph_index(U'A');
+
+  spec.opt.aa = antialias::none;
+  glyph_bitmap none;
+  CHECK(face->rasterize(spec, none));
+  CHECK(none.fmt == glyph_format::a8 && !none.empty());
+  bool binary = true;
+  for (auto v : none.pixels) if (v != 0 && v != 255) binary = false;
+  CHECK(binary);
+
+  spec.opt.aa = antialias::gray;
+  glyph_bitmap gray;
+  CHECK(face->rasterize(spec, gray));
+  bool soft = false;
+  for (auto v : gray.pixels) if (v != 0 && v != 255) soft = true;
+  CHECK(soft);
+
+  auto solids = [](const glyph_bitmap& b) {
+    int n = 0; for (auto v : b.pixels) if (v >= 100) ++n; return n; };
+  spec.opt.embolden = 3.0;
+  glyph_bitmap bold;
+  CHECK(face->rasterize(spec, bold));
+  CHECK(solids(bold) > solids(gray));
+
+  spec.opt.embolden = 0.0;
+  spec.opt.aa = antialias::lcd_rgb;
+  glyph_bitmap lcd;
+  CHECK(face->rasterize(spec, lcd));
+  CHECK(lcd.fmt == glyph_format::lcd_rgb && lcd.pitch == lcd.width*3);
+  bool coloured = false;
+  for (size_t i = 0; i + 2 < lcd.pixels.size(); i += 3)
+    if (lcd.pixels[i] != lcd.pixels[i+1] || lcd.pixels[i+1] != lcd.pixels[i+2]) coloured = true;
+  CHECK(coloured);
+}
+
+// ---------------------------------------------------------------- ui controls
+TEST(control_elements_defaults_and_state) {
+  label lab("Name"); CHECK(lab.tag()=="label" && lab.text()=="Name");
+  link a("Docs"); a.url("https://example.com");
+  CHECK(a.tag()=="a" && a.url()=="https://example.com" && a.css().cursor==cursor_type::hand);
+  textarea ta("hint"); CHECK(ta.tag()=="textarea" && ta.css().placeholder=="hint");
+  list ul; list_item li("one");
+  CHECK(ul.tag()=="ul" && li.tag()=="li" && li.text()=="one");
+  separator hr; CHECK(hr.tag()=="hr");
+  checkbox cb; CHECK(cb.tag()=="checkbox" && !cb.checked()); cb.checked(true); CHECK(cb.checked());
+  radio rb; CHECK(rb.tag()=="radio" && !rb.checked()); rb.checked(true); CHECK(rb.checked());
+  toggle tg; CHECK(tg.tag()=="toggle" && !tg.checked()); tg.checked(true); CHECK(tg.checked());
+  slider sl; CHECK(sl.tag()=="slider"); sl.value(1.5); CHECK_NEAR(sl.value(), 1.0, 1e-9);
+  sl.value(-2); CHECK_NEAR(sl.value(), 0.0, 1e-9);
+  progress pr; pr.value(0.25); CHECK(pr.tag()=="progress"); CHECK_NEAR(pr.value(), 0.25, 1e-9);
+}
+
+TEST(control_elements_paint_accent) {
+  register_all_backends();
+  auto dev = device_registry::instance().create("headless");
+  window_desc d; d.width = 240; d.height = 160;
+  auto win = dev->create_window(d);
+  CHECK(win && win->get_surface());
+  painter p(win->get_surface());
+  win->get_surface()->fill(color::white());
+
+  auto root = make<cppux::div>();
+  root->attr(padding(4_px));
+  auto& pr = create<progress>();  pr.value(0.5);   root->add(pr);
+  auto& sl = create<slider>();    sl.value(0.75);  root->add(sl);
+  auto& tg = create<toggle>();    tg.checked(true);root->add(tg);
+  auto& cb = create<checkbox>();  cb.checked(true);root->add(cb);
+  root->layout({0,0,240,160}, p);
+  root->paint(p);
+
+  auto* s = win->get_surface();
+  bool blue = false;
+  for (int y=0;y<s->height() && !blue;++y)
+    for (int x=0;x<s->width();++x) {
+      const uint8_t* px = s->pixels()+size_t(y)*s->stride()+size_t(x)*4;
+      if (px[0] > 150 && px[2] < 120) { blue = true; break; }   // BGR: accent blue
+    }
+  CHECK(blue);
+}
+
 int main(){ std::printf("CPPUX %s test suite (%s)\n\n", CPPUX_VERSION, CPPUX_OS_NAME); return tl::run(); }
