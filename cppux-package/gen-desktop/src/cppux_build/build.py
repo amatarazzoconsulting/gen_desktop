@@ -140,6 +140,25 @@ def build_cppux_source(out, args, tc, log):
         args.cppux_vm_plugin = str(plugin.resolve())
 
 
+def linker_flags(args, tc) -> list[str]:
+    """Translate --linker into a driver flag.
+
+    GCC and Clang select the linker with ``-fuse-ld=``; the value may be a
+    linker name (``lld``, ``gold``, ``bfd``) or an absolute path. MSVC's cl.exe
+    has no equivalent switch, so asking for a specific linker there is a
+    configuration error rather than a silently ignored option.
+    """
+    linker = getattr(args, "linker", None)
+    if not linker:
+        return []
+    if tc.is_msvc():
+        raise CppuxError(
+            "E606",
+            "--linker is not supported with the MSVC driver; cl.exe always "
+            "invokes link.exe", 4)
+    return [f"-fuse-ld={linker}"]
+
+
 def compile_component(doc, out, args, mode, tc, log) -> Path:
     deps.require([tc.driver], args, log, "C++ compilation")
     apply_runtime_root(args)
@@ -165,7 +184,8 @@ def compile_component(doc, out, args, mode, tc, log) -> Path:
     else:
         incs = ["-Igen", "-I."] + [f"-I{p}" for p in args.include_path]
         libs = [f"-L{p}" for p in args.lib_path]
-        cmd = [driver, *cf, *srcs, *incs, "-o", str(exe), *(libs + lf)]
+        cmd = [driver, *cf, *srcs, *incs, "-o", str(exe),
+               *(libs + lf), *linker_flags(args, tc)]
         if getattr(args, "cppux_vm_plugin", None): cmd.append(args.cppux_vm_plugin)
     if log.run(cmd, out) != 0:
         raise CppuxError("E600","compile/link failed - see the compile section of the log",4)

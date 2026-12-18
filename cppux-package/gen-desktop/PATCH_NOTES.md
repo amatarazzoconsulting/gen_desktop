@@ -49,8 +49,9 @@ generated C++ identifiers, and archive traversal/symlink rejection.
   scripts before treating package/image builds as safe for untrusted YAML.
 - Some generated import identifiers and external import names still need a
   complete identifier/escaping audit.
-- The CLI accepts `--linker`, `--resources-dir`, and `--plugins-dir`, but those
-  options are not fully wired through the build. `--runtime-root` is wired: it
+- The CLI accepts `--resources-dir` and `--plugins-dir`, but those options are
+  not fully wired through the build. `--linker` is wired for GCC/Clang drivers
+  (`-fuse-ld=`) and rejected with `E606` for MSVC. `--runtime-root` is wired: it
   adds `<DIR>/include` and `<DIR>/lib` to the search paths and a preflight fails
   fast with `E602` when the runtime contract headers are absent (bad root: `E605`).
   `--jobs` is not consistently applied to direct compilation.

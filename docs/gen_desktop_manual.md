@@ -294,7 +294,7 @@ Definition-level `vm:` values override CLI values in the emitted `vm_config.json
 | `--include-path DIR` | — | Repeatable extra include dirs. |
 | `--lib-path DIR` | — | Repeatable extra library dirs. |
 | `--jobs N` | 0 | Parallelism for the native CPPUX build (not direct compilation). |
-| `--linker` | — | Accepted; reserved. |
+| `--linker` | — | Select the linker for GCC/Clang drivers (`-fuse-ld=`, e.g. `lld`, `gold`, a path); `E606` with the MSVC driver, which always uses `link.exe`. |
 
 Cross-compilation is detected automatically when arch/platform differ from the host or a sysroot/toolchain is given; the driver switches to `<triple>-g++` if present, else `clang++ --target=<triple>`. Per-arch CPU flags are applied (e.g. `-march=x86-64-v2`, `-march=armv8-a`, `-mcpu=power8`, `-march=z13`) unless the board supplies `cpu_flags`.
 
@@ -642,6 +642,7 @@ The log (default `gen-desktop.log`, override `--log`) is sectioned per stage; ev
 | `E602 missing runtime contract header` | `cppux_app.hpp`/`cppux/host.hpp`(/`cppux/vm/vm.hpp`) not found | Supply the `libcppux` runtime via `--runtime-root DIR` (or `--cppux-source`). |
 | `E604` | Bad `--cppux-source`, missing CMake, plugin in AOT mode | Point at the native tree root; use VM/hybrid for plugins. |
 | `E605 bad --runtime-root` | Runtime root is not a directory | Point `--runtime-root` at the extracted runtime distribution. |
+| `E606 --linker with MSVC` | cl.exe cannot select a linker | Drop `--linker`, or build with a GNU/Clang driver. |
 | `E210 shell role is Linux-only` | `role: shell` on Windows/macOS | Use `role: application` there. |
 | `E310 capability` | Script calls a gated API | Grant it under `capabilities:` (see cxscript §6). |
 | `E900 no build output` | `package`/`image` before `build` | Build into the same `--out` first. |

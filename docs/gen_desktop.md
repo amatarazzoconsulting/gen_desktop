@@ -87,7 +87,7 @@ The runtime facade (`cppux::application`, `cppux::client_app`, `cppux::host`, `c
 
 Implemented and regression-tested: leading-only `~` expansion; `by_name` merge retains new entries; loader-private keys excluded from schema; default-arch resolution; defensive validation of malformed interaction/state/board/security (diagnostics, not tracebacks); sanitized C++ identifiers and quoted VM module labels; shell-free argv for compilation/fontgen; streamed dependency downloads with 512 MB caps and mandatory trusted SHA-256 (unless explicit `--no-verify`); single-regular-file extraction for tools; asset acquisition caps plus traversal/symlink/hardlink/special-file rejection.
 
-Known remaining work (from `PATCH_NOTES.md`, tracked honestly): some package/image recipes still run shell strings; `--linker/--resources-dir/--plugins-dir/--asset-path/--app-mode/--widget-instance/--font-system/--fontgen/--app/--sign/--repo` are accepted but not fully wired (`--runtime-root` is wired: it adds `<root>/include` and `<root>/lib` to the search paths and is preflighted via `E602`); `--jobs` doesn't apply to direct compilation; `preview`/`conform` are plan/catalog-level. Do not treat package/image builds as safe for untrusted YAML until the shell recipes are migrated.
+Known remaining work (from `PATCH_NOTES.md`, tracked honestly): some package/image recipes still run shell strings; `--resources-dir/--plugins-dir/--asset-path/--app-mode/--widget-instance/--font-system/--fontgen/--app/--sign/--repo` are accepted but not fully wired; `--linker` is wired (`-fuse-ld=` for GCC/Clang, `E606` for MSVC), and `--runtime-root` adds `<root>/include` and `<root>/lib` to the search paths and is preflighted via `E602`; `--jobs` doesn't apply to direct compilation; `preview`/`conform` are plan/catalog-level. Do not treat package/image builds as safe for untrusted YAML until the shell recipes are migrated.
 
 ## 5. Tests
 
@@ -133,7 +133,7 @@ Codes are stable within a major version. A few numerals are reused across phases
 | E430 / E431 / E432 | acquire | SHA-256 required/mismatch · `http://` without `--allow-insecure` · offline cache miss. |
 | E433 / E434 / E435 | acquire | Archive traversal/symlink/link rejected · size cap exceeded · tool archive lacks the executable. |
 | E500 | fontgen | fontgen failed for a family. |
-| E600 / E601 / E602 / E604 / E605 | compile | Compile/link failed · no generated sources · missing runtime contract header · CPPUX source/plugin option or build failure · bad `--runtime-root`. |
+| E600 / E601 / E602 / E604 / E605 / E606 | compile | Compile/link failed · no generated sources · missing runtime contract header · CPPUX source/plugin option or build failure · bad `--runtime-root` · `--linker` with the MSVC driver. |
 | E701 / E705 / E706 | AI | CXUI-B node budget · bad magic/version/opcode · action without capability check. |
 | E710 / E711 | ai_desktop | AI presentation without fallback · missing copilot section. |
 | E900 / E901 | package/image | No prior build output · unknown format. |

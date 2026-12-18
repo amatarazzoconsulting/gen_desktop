@@ -289,3 +289,19 @@ class RegressionTests(unittest.TestCase):
             cached.joinpath("clock.svg").write_text("<svg>cached</svg>")
             icons("add", "clock", assets_dir=d, cache_dir=d, offline=True)
             self.assertEqual((Path(d) / "clock.svg").read_text(), "<svg>cached</svg>")
+
+    def test_linker_option_maps_to_fuse_ld_for_gcc_drivers(self):
+        from types import SimpleNamespace
+        from cppux_build.build import linker_flags
+        tc = SimpleNamespace(is_msvc=lambda: False)
+        self.assertEqual(linker_flags(SimpleNamespace(linker=None), tc), [])
+        self.assertEqual(linker_flags(SimpleNamespace(linker="lld"), tc),
+                         ["-fuse-ld=lld"])
+
+    def test_linker_option_is_rejected_for_msvc_drivers(self):
+        from types import SimpleNamespace
+        from cppux_build.build import linker_flags
+        tc = SimpleNamespace(is_msvc=lambda: True)
+        with self.assertRaises(CppuxError) as ctx:
+            linker_flags(SimpleNamespace(linker="lld"), tc)
+        self.assertEqual(ctx.exception.diag.code, "E606")
