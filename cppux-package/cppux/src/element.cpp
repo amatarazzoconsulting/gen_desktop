@@ -233,4 +233,68 @@ std::string element::serialize() const {
   return ss.str();
 }
 
+// ---------------- control painting ----------------
+namespace {
+inline color accent() { return color(0x2F6FEB); }
+inline color track()  { return color(0xD0D4DA); }
+inline double clamp01(double v){ return v<0?0:(v>1?1:v); }
+}
+
+void separator::paint(painter& p) {
+  // A hairline rule: draw the line rather than filling the whole element box.
+  rect b = box();
+  double y = b.y + b.h*0.5;
+  color c = css().bg.a() > 0 ? css().bg : color::gray();
+  p.fill_rect({b.x, y-0.5, b.w, std::max(1.0, b.h)}, c);
+}
+
+void checkbox::paint(painter& p) {
+  element::paint(p);
+  if (!checked_) return;
+  rect b = box();
+  double inset = std::min(b.w, b.h) * 0.24;
+  p.fill_rounded({b.x+inset, b.y+inset, b.w-2*inset, b.h-2*inset}, 2, accent());
+}
+
+void radio::paint(painter& p) {
+  element::paint(p);
+  if (!checked_) return;
+  rect b = box();
+  double inset = std::min(b.w, b.h) * 0.30;
+  double d = std::max(1.0, std::min(b.w, b.h) - 2*inset);
+  p.fill_rounded({b.x+(b.w-d)*0.5, b.y+(b.h-d)*0.5, d, d}, d*0.5, accent());
+}
+
+void toggle::paint(painter& p) {
+  rect b = box();
+  double r = b.h*0.5;
+  p.fill_rounded(b, r, checked_ ? accent() : color(0x9AA0A6));
+  double d = b.h*0.72;
+  double pad = (b.h-d)*0.5;
+  double x = checked_ ? b.x+b.w-d-pad : b.x+pad;
+  p.fill_rounded({x, b.y+pad, d, d}, d*0.5, color::white());
+}
+
+void slider::paint(painter& p) {
+  rect b = box();
+  double cy = b.y + b.h*0.5;
+  double th = std::max(2.0, b.h*0.18);
+  double r = th*0.5;
+  double v = clamp01(value_);
+  p.fill_rounded({b.x, cy-r, b.w, th}, r, track());
+  if (v > 0) p.fill_rounded({b.x, cy-r, b.w*v, th}, r, accent());
+  double d = b.h*0.70;
+  double x = b.x + b.w*v - d*0.5;
+  p.fill_rounded({x, b.y+(b.h-d)*0.5, d, d}, d*0.5, color::white());
+  p.stroke_rect({x, b.y+(b.h-d)*0.5, d, d}, accent(), 1);
+}
+
+void progress::paint(painter& p) {
+  rect b = box();
+  double r = std::min(b.w, b.h)*0.5;
+  double v = clamp01(value_);
+  p.fill_rounded(b, r, track());
+  if (v > 0) p.fill_rounded({b.x, b.y, b.w*v, b.h}, std::min(r, b.w*v*0.5), accent());
+}
+
 } // namespace cppux

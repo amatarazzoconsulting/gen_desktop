@@ -125,6 +125,10 @@ layout_result layout_text(std::string_view utf8,
       if (items[e].hard_break) { brk = e; w_at_brk = w; spaces_at_brk = spaces; break; }
       double next = w + items[e].advance;
       bool over = (opt.wrap != wrap_mode::none) && (next > W) && (e > b);
+      // Hanging punctuation: a trailing punctuation mark may sit in the margin
+      // instead of forcing an early break.
+      if (over && opt.hanging_punctuation && !items[e].space && is_punctuation(items[e].cp))
+        over = false;
       if (over) {
         if (brk == size_t(-1)) {
           if (opt.wrap == wrap_mode::character || opt.wrap == wrap_mode::word_or_char) brk = e;
@@ -144,6 +148,12 @@ layout_result layout_text(std::string_view utf8,
     // trailing spaces hang: they do not count toward the visible line width
     size_t ve = e; double vw = (brk != size_t(-1) && !hard) ? w_at_brk : w;
     while (ve > b && items[ve-1].space) { --ve; vw -= items[ve-1].advance; }
+    // Hanging punctuation does not contribute to the visible line width, so it
+    // can be pushed into the margin without affecting centring or justification.
+    if (opt.hanging_punctuation)
+      while (ve > b && !items[ve-1].space && is_punctuation(items[ve-1].cp)) {
+        vw -= items[ve-1].advance; --ve;
+      }
     if (ve == b) { ve = e; vw = w; }          // all-space line: keep as-is
 
     lines.push_back({b, e, vw, spaces_at_brk});
@@ -245,23 +255,60 @@ layout_result layout_text(std::string_view utf8,
     }
   }
 
-  // ---- 6. ellipsis
+  // ---- 6. ellipsis (end, middle or start)
   if (R.truncated && opt.overflow != overflow_mode::clip && !R.lines.empty()) {
     auto& last = R.lines.back();
-    std::string ell = "\xE2\x80\xA6";
+    const std::string ell = "\xE2\x80\xA6";
     auto eruns = font_manager::instance().shape(ell, rf, opt);
-    double ew = 0; for (auto& r : eruns) for (auto& g : r.glyphs) ew += g.advance;
-    while (last.end > last.begin &&
-           (R.glyphs[last.end-1].x + R.glyphs[last.end-1].advance) > cons.origin.x + W - ew)
-      --last.end;
-    R.glyphs.resize(last.end);
-    double px = last.end ? R.glyphs[last.end-1].x + R.glyphs[last.end-1].advance : cons.origin.x;
+    std::vector<placed_glyph> ell_glyphs;
+    double ew = 0;
     for (auto& r : eruns) for (auto& g : r.glyphs) {
       placed_glyph pg; pg.glyph_id=g.glyph_id; pg.face=r.face; pg.metrics=g.metrics;
-      pg.x = px; pg.y = last.baseline; pg.advance = g.advance; pg.cluster = g.cluster;
-      px += g.advance; R.glyphs.push_back(pg);
+      pg.advance=g.advance; pg.cluster=g.cluster;
+      ell_glyphs.push_back(pg); ew += g.advance;
     }
-    last.end = R.glyphs.size();
+
+    const size_t lb = last.begin, le = last.end;
+    const double base_x = last.x, base_y = last.baseline;
+    const double avail = std::max(0.0, W - ew);
+    std::vector<placed_glyph> out;
+
+    if (opt.overflow == overflow_mode::ellipsis_end) {
+      size_t end = le;
+      while (end > lb && (R.glyphs[end-1].x + R.glyphs[end-1].advance) > cons.origin.x + W - ew)
+        --end;
+      for (size_t i = lb; i < end; ++i) out.push_back(R.glyphs[i]);
+      double px = end > lb ? out.back().x + out.back().advance : base_x;
+      for (auto g : ell_glyphs) { g.x = px; g.y = base_y; px += g.advance; out.push_back(g); }
+    } else if (opt.overflow == overflow_mode::ellipsis_start) {
+      size_t ts = le; double tw = 0;
+      while (ts > lb && tw + R.glyphs[ts-1].advance <= avail) {
+        tw += R.glyphs[ts-1].advance; --ts;
+      }
+      double px = base_x;
+      for (auto g : ell_glyphs) { g.x = px; g.y = base_y; px += g.advance; out.push_back(g); }
+      double delta = (ts < le) ? px - R.glyphs[ts].x : 0.0;
+      for (size_t i = ts; i < le; ++i) { auto g = R.glyphs[i]; g.x += delta; out.push_back(g); }
+    } else {                                  // ellipsis_middle: keep head + tail
+      size_t hs = lb; double hw = 0;
+      const double head_budget = avail * 0.5;
+      while (hs < le && hw + R.glyphs[hs].advance <= head_budget) {
+        hw += R.glyphs[hs].advance; ++hs;
+      }
+      size_t ts = le; double tw = 0;
+      while (ts > hs && tw + R.glyphs[ts-1].advance <= avail - hw) {
+        tw += R.glyphs[ts-1].advance; --ts;
+      }
+      for (size_t i = lb; i < hs; ++i) out.push_back(R.glyphs[i]);
+      double px = base_x + hw;
+      for (auto g : ell_glyphs) { g.x = px; g.y = base_y; px += g.advance; out.push_back(g); }
+      double delta = (ts < le) ? px - R.glyphs[ts].x : 0.0;
+      for (size_t i = ts; i < le; ++i) { auto g = R.glyphs[i]; g.x += delta; out.push_back(g); }
+    }
+
+    R.glyphs.erase(R.glyphs.begin() + std::ptrdiff_t(lb), R.glyphs.begin() + std::ptrdiff_t(le));
+    R.glyphs.insert(R.glyphs.begin() + std::ptrdiff_t(lb), out.begin(), out.end());
+    last.end = lb + out.size();
   }
   return R;
 }

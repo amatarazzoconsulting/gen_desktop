@@ -2,6 +2,7 @@
  *  Guarantees a working text path on headless CI and acts as last-resort fallback. */
 #include "cppux/text/font.h"
 #include "cppux/text/utf8.h"
+#include <algorithm>
 #include <cmath>
 
 namespace cppux {
@@ -47,18 +48,62 @@ public:
   bool rasterize(const text::raster_spec& s, text::glyph_bitmap& out) override {
     auto gm = measure(s.glyph_id, s.opt);
     if (gm.width <= 0) { out = {}; out.bearing_x=gm.bearing_x; out.bearing_y=gm.bearing_y; return true; }
-    double sc = s.opt.device_scale;
+    const double sc = s.opt.device_scale > 0 ? s.opt.device_scale : 1.0;
     int w = std::max(1,int(std::ceil(gm.width*sc)));
     int h = std::max(1,int(std::ceil(gm.height*sc)));
-    out.width=w; out.height=h; out.pitch=w; out.fmt=text::glyph_format::a8;
+    const text::antialias aa = s.opt.aa;
+    const bool lcd = (aa == text::antialias::lcd_rgb || aa == text::antialias::lcd_bgr);
+    out.width=w; out.height=h;
+    out.fmt = lcd ? (aa==text::antialias::lcd_bgr ? text::glyph_format::bgra
+                                                  : text::glyph_format::lcd_rgb)
+                  : text::glyph_format::a8;
+    out.pitch = lcd ? w*3 : w;
     out.bearing_x = gm.bearing_x + s.phase_x;
     out.bearing_y = gm.bearing_y - s.phase_y;
-    out.pixels.assign(size_t(w)*h, 0);
-    uint8_t v = s.opt.aa==text::antialias::none ? 255 : 200;
-    for (int y=0;y<h;++y) for (int x=0;x<w;++x) {
-      bool edge = (x==0||y==0||x==w-1||y==h-1);
-      bool bar  = (y==h/2);
-      out.pixels[size_t(y)*w+x] = (edge||bar) ? v : uint8_t(v/4);
+    out.pixels.assign(size_t(out.pitch)*h, 0);
+
+    // Synthetic weight: embolden widens the stem/edge band in device pixels.
+    const int ti = int(std::min<double>(
+        std::max(1.0, std::round(1.0 + s.opt.embolden*sc)), std::min(w,h)*0.5));
+    const int bar_half = std::max(1, int(std::lround(1.0 + s.opt.embolden*sc*0.5)));
+
+    auto clamp01 = [](double v){ return v<0?0.0:(v>1?1.0:v); };
+    // Coverage of the reference cell: solid border, a bar, and a light body so a
+    // single glyph reads as a distinct, deterministic box at any size.
+    auto ink = [&](int x, int y)->double {
+      bool edge = (x < ti || y < ti || x >= w-ti || y >= h-ti);
+      bool bar  = std::abs(y - h/2) < bar_half;
+      if (!edge && !bar) {
+        if (aa == text::antialias::none) return 0.0;
+        return s.opt.stem_darkening ? 0.34 : 0.18;
+      }
+      if (aa == text::antialias::none) return 1.0;
+      return s.opt.stem_darkening ? 0.85 : 0.72;
+    };
+    auto shaped = [&](double c){
+      return clamp01((c - 0.5) * s.opt.contrast + 0.5);
+    };
+
+    for (int y=0;y<h;++y) {
+      if (!lcd) {
+        uint8_t* row = out.pixels.data() + size_t(y)*out.pitch;
+        for (int x=0;x<w;++x) {
+          double c = shaped(ink(x,y));
+          row[x] = (aa == text::antialias::none) ? uint8_t(c >= 0.5 ? 255 : 0)
+                                                 : uint8_t(std::lround(c*255.0));
+        }
+      } else {
+        uint8_t* row = out.pixels.data() + size_t(y)*out.pitch;
+        const bool bgr = (aa == text::antialias::lcd_bgr);
+        for (int x=0;x<w;++x) {
+          for (int ch=0; ch<3; ++ch) {
+            int xa = std::min(std::max(x + (ch-1), 0), w-1);
+            double c = shaped(0.5*(ink(x,y) + ink(xa,y)));
+            int idx = bgr ? (2-ch) : ch;      // bgra stores blue first
+            row[x*3 + idx] = uint8_t(std::lround(c*255.0));
+          }
+        }
+      }
     }
     return true;
   }
