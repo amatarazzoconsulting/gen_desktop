@@ -4,6 +4,7 @@ import json, shutil, subprocess
 from pathlib import Path
 from .errors import CppuxError
 from . import deps
+from .codegen import cpp_identifier
 from .board import kernel_recipe
 
 BOOTLOADERS = ["grub","systemd-boot","limine"]
@@ -26,15 +27,15 @@ def build_image(doc, args, out: Path, log):
     img = out/"image"; root = img/"rootfs"
     for d in ("boot","EFI/BOOT","usr/bin","usr/share","etc/cppux","proc","sys","dev","run"):
         (root/d).mkdir(parents=True, exist_ok=True)
-    name = doc["metadata"]["name"]
+    name = doc["metadata"]["name"]; bin_name = cpp_identifier(name)
 
     log.section("image:kernel"); kver = _kernel(cfg,args,img,root,log)
     log.section("image:drivers"); _drivers(cfg,img,root,log,doc)
     log.section("image:payload")
-    shutil.copy2(out/"bin"/name, root/"usr/bin"/name)
+    shutil.copy2(out/"bin"/bin_name, root/"usr/bin"/bin_name)
     shutil.copytree(out/"resources", root/f"usr/share/{name}", dirs_exist_ok=True)
-    _shell(doc,cfg,root,name)
-    log.section("image:initramfs"); initrd = _initramfs(cfg,args,img,root,kver,name,mode,log)
+    _shell(doc,cfg,root,name,bin_name)
+    log.section("image:initramfs"); initrd = _initramfs(cfg,args,img,root,kver,name,bin_name,mode,log)
     log.section("image:install"); _tailoring(cfg,args,root,name,mode,doc)
     log.section("image:bootloader"); _bootloader(bl,boot,img,root,name,mode,log)
     if media == "iso":
@@ -106,22 +107,22 @@ def _drivers(cfg,img,root,log,doc):
     for d in img.glob("*.deb"): log.run(f"dpkg-deb -x {d} {root}", img)
 
 
-def _shell(doc,cfg,root,name):
+def _shell(doc,cfg,root,name,bin_name):
     role = doc.get("target",{}).get("role","application")
     render = doc.get("target",{}).get("render","wayland")
     s = root/"usr/share/wayland-sessions"; s.mkdir(parents=True, exist_ok=True)
-    (s/f"{name}.desktop").write_text(f"[Desktop Entry]\nName={name}\nExec=/usr/bin/{name}\nType=Application\n")
+    (s/f"{name}.desktop").write_text(f"[Desktop Entry]\nName={name}\nExec=/usr/bin/{bin_name}\nType=Application\n")
     init = root/"etc/cppux/session.sh"
     if role=="shell" and render=="drm":
-        body = f"#!/bin/sh\nexport XDG_RUNTIME_DIR=/run/user/0\nmkdir -p $XDG_RUNTIME_DIR\nexec /usr/bin/{name}\n"
+        body = f"#!/bin/sh\nexport XDG_RUNTIME_DIR=/run/user/0\nmkdir -p $XDG_RUNTIME_DIR\nexec /usr/bin/{bin_name}\n"
     else:
         comp = cfg.get("compositor","cage")
         body = (f"#!/bin/sh\nexport XDG_RUNTIME_DIR=/run/user/0\nmkdir -p $XDG_RUNTIME_DIR\n"
-                f"exec {comp} -- /usr/bin/{name}\n")
+                f"exec {comp} -- /usr/bin/{bin_name}\n")
     init.write_text(body); init.chmod(0o755)
 
 
-def _initramfs(cfg,args,img,root,kver,name,mode,log):
+def _initramfs(cfg,args,img,root,kver,name,bin_name,mode,log):
     if deps.which("dracut", args):
         p = img/"initrd.img"
         if log.run(f"dracut --force --kver {kver} --add 'drm base' {p}", img) == 0 and p.exists():
@@ -131,12 +132,12 @@ def _initramfs(cfg,args,img,root,kver,name,mode,log):
         (ir/d).mkdir(parents=True, exist_ok=True)
     bb = deps.which("busybox", args)
     if bb: shutil.copy2(bb, ir/"bin/busybox")
-    shutil.copy2(root/"usr/bin"/name, ir/"usr/bin"/name)
+    shutil.copy2(root/"usr/bin"/bin_name, ir/"usr/bin"/bin_name)
     shutil.copytree(root/f"usr/share/{name}", ir/f"usr/share/{name}", dirs_exist_ok=True)
     if (root/"lib/modules").exists():
         shutil.copytree(root/"lib/modules", ir/"lib/modules", dirs_exist_ok=True)
     tail = ("mount /dev/sr0 /mnt 2>/dev/null; switch_root /mnt /sbin/init"
-            if mode=="installer" else f"exec /usr/bin/{name}")
+            if mode=="installer" else f"exec /usr/bin/{bin_name}")
     (ir/"init").write_text(f"""#!/bin/sh
 mount -t proc none /proc; mount -t sysfs none /sys; mount -t devtmpfs none /dev
 export XDG_RUNTIME_DIR=/run/user/0; mkdir -p $XDG_RUNTIME_DIR

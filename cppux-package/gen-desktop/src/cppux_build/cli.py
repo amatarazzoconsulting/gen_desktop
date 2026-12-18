@@ -89,6 +89,8 @@ def build_parser():
     d = sub.add_parser("dis"); d.add_argument("file")
     bc = sub.add_parser("bytecode"); bc.add_argument("script"); bc.add_argument("-o","--out",required=True)
     bc.add_argument("--strip", action="store_true")
+    bc.add_argument("--role", choices=["application","shell","appliance"], default="shell")
+    bc.add_argument("--app", action="store_true", help="treat the script as an application (rejects desktop lifecycle events)")
 
     pk = sub.add_parser("package"); dl(pk); pk.add_argument("input")
     pk.add_argument("--board"); pk.add_argument("--format", action="append", default=None)
@@ -307,7 +309,8 @@ def do_build(args, log):
             (gen/f"{'app_' if is_app else ''}{nm}.cpp").write_text(emit(nm, st, im, is_app))
             aot.append(nm)
         else:
-            sym = emit_embedded_bytecode(nm, st, im, gen, args.strip_bytecode)
+            specs_by_name = {s.name: s for s in collect(st)}
+            sym = emit_embedded_bytecode(nm, st, specs_by_name, gen, args.strip_bytecode)
             vmods.append((nm, sym)); log.info(f"embedded bytecode {nm}")
     if vmods: emit_vm_boot(vmods, doc, args, gen)
     emit_app(doc["metadata"]["name"], gen, mode, aot, [n for n,_ in vmods])

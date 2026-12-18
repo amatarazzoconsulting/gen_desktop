@@ -6,6 +6,57 @@ from .errors import CppuxError
 from . import deps
 from .toolchain import compile_flags, link_flags
 
+# Runtime contract headers that generated applications include. They ship with
+# the libcppux runtime distribution, not the bundled native tree, so a build
+# needs them on the include path (supplied via --runtime-root or the caller's
+# --include-path).
+_AOT_RUNTIME_HEADERS = ("cppux_app.hpp", "cppux/host.hpp")
+_VM_RUNTIME_HEADERS = _AOT_RUNTIME_HEADERS + ("cppux/vm/vm.hpp",)
+
+
+def apply_runtime_root(args) -> None:
+    """Wire --runtime-root into the include and library search paths.
+
+    A libcppux runtime distribution keeps headers under <root>/include and
+    libraries under <root>/lib; a flat tree is accepted by probing the root
+    itself. This is what supplies the contract headers that generated code
+    targets (cppux_app.hpp, cppux/host.hpp, cppux/vm/vm.hpp).
+    """
+    root = getattr(args, "runtime_root", None)
+    if not root:
+        return
+    rootp = Path(root).expanduser()
+    if not rootp.is_dir():
+        raise CppuxError("E605", f"--runtime-root '{root}' is not a directory", 4)
+    inc = rootp / "include"
+    lib = rootp / "lib"
+    inc_dir = inc if inc.is_dir() else rootp
+    lib_dir = lib if lib.is_dir() else rootp
+    if str(inc_dir) not in args.include_path:
+        args.include_path.append(str(inc_dir))
+    if str(lib_dir) not in args.lib_path:
+        args.lib_path.append(str(lib_dir))
+
+
+def missing_runtime_headers(include_dirs, mode: str = "aot") -> list[str]:
+    wanted = _VM_RUNTIME_HEADERS if mode != "aot" else _AOT_RUNTIME_HEADERS
+    return [h for h in wanted
+            if not any((Path(d) / h).is_file() for d in include_dirs)]
+
+
+def check_runtime(args, mode: str = "aot") -> None:
+    """Fail fast with an actionable diagnostic when the runtime is absent."""
+    dirs = ["gen", "."] + list(getattr(args, "include_path", []))
+    missing = missing_runtime_headers(dirs, mode)
+    if missing:
+        raise CppuxError(
+            "E602",
+            "missing CPPUX runtime contract header(s): " + ", ".join(missing) +
+            ". Generated code targets the libcppux runtime distribution; supply it "
+            "with --runtime-root DIR (or --cppux-source for the bundled native tree). "
+            "See docs/gen_desktop.md (runtime contract).",
+            4)
+
 
 def run_fontgen(doc, out, args, log):
     fg = doc.get("fonts", {}).get("fontgen")
@@ -91,6 +142,7 @@ def build_cppux_source(out, args, tc, log):
 
 def compile_component(doc, out, args, mode, tc, log) -> Path:
     deps.require([tc.driver], args, log, "C++ compilation")
+    apply_runtime_root(args)
     build_cppux_source(out, args, tc, log)
     from .codegen import cpp_identifier
     name = cpp_identifier(doc["metadata"]["name"])
@@ -99,6 +151,7 @@ def compile_component(doc, out, args, mode, tc, log) -> Path:
     exe = bin_dir/(name + (".exe" if tc.platform=="windows" else ""))
     srcs = [str(p) for p in sorted((out/"gen").rglob("*.cpp"))]
     if not srcs: raise CppuxError("E601","no generated sources to compile",4)
+    check_runtime(args, mode)
     t = doc.get("target", {})
     cf = compile_flags(tc)
     lf = link_flags(tc, args.render or t.get("render","auto"), args.gpu or t.get("gpu","none"), mode)

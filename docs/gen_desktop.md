@@ -81,13 +81,13 @@ int main(int argc, char** argv) {
 
 Compile-definition encodings (`codegen.py`): `CPPUX_ROLE` application=0 shell=1 appliance=2 · `CPPUX_RENDER` auto=0 x11=1 wayland=2 win32=3 cocoa=4 headless=5 remote=6 eink=7 qt=8 gtk=9 drm=10 · `CPPUX_GPU` none=0 gl=1 vulkan=2 · `CPPUX_CONTROLS` painted=0 native=1 hybrid=2 · `CPPUX_SCRIPT_MODE` aot=0 vm=1 hybrid=2 · `CPPUX_KIND` = kind index (manual §13) · interaction/state/VM defines as documented in the manual.
 
-The runtime facade (`cppux::application`, `cppux::client_app`, `cppux::value`, `cppux::host`, `cppux::vm`) is a **contract**: those headers ship with the `libcppux` runtime distribution, not this repository. The bundled native library ([cppux.md](cppux.md)) provides the UI/rendering implementation and is linked via `--cppux-source`.
+The runtime facade (`cppux::application`, `cppux::client_app`, `cppux::host`, `cppux::vm`, and the scripting layer `cx::value` with its helpers) is a **contract**: those headers ship with the `libcppux` runtime distribution, not this repository. The bundled native library ([cppux.md](cppux.md)) provides the UI/rendering implementation and is linked via `--cppux-source`.
 
 ## 4. Security hardening (current tree)
 
 Implemented and regression-tested: leading-only `~` expansion; `by_name` merge retains new entries; loader-private keys excluded from schema; default-arch resolution; defensive validation of malformed interaction/state/board/security (diagnostics, not tracebacks); sanitized C++ identifiers and quoted VM module labels; shell-free argv for compilation/fontgen; streamed dependency downloads with 512 MB caps and mandatory trusted SHA-256 (unless explicit `--no-verify`); single-regular-file extraction for tools; asset acquisition caps plus traversal/symlink/hardlink/special-file rejection.
 
-Known remaining work (from `PATCH_NOTES.md`, tracked honestly): some package/image recipes still run shell strings; `--linker/--runtime-root/--resources-dir/--plugins-dir/--asset-path/--app-mode/--widget-instance/--font-system/--fontgen/--app/--sign/--repo` are accepted but not fully wired; `--jobs` doesn't apply to direct compilation; `preview`/`conform` are plan/catalog-level. Do not treat package/image builds as safe for untrusted YAML until the shell recipes are migrated.
+Known remaining work (from `PATCH_NOTES.md`, tracked honestly): some package/image recipes still run shell strings; `--linker/--resources-dir/--plugins-dir/--asset-path/--app-mode/--widget-instance/--font-system/--fontgen/--app/--sign/--repo` are accepted but not fully wired (`--runtime-root` is wired: it adds `<root>/include` and `<root>/lib` to the search paths and is preflighted via `E602`); `--jobs` doesn't apply to direct compilation; `preview`/`conform` are plan/catalog-level. Do not treat package/image builds as safe for untrusted YAML until the shell recipes are migrated.
 
 ## 5. Tests
 
@@ -133,7 +133,7 @@ Codes are stable within a major version. A few numerals are reused across phases
 | E430 / E431 / E432 | acquire | SHA-256 required/mismatch · `http://` without `--allow-insecure` · offline cache miss. |
 | E433 / E434 / E435 | acquire | Archive traversal/symlink/link rejected · size cap exceeded · tool archive lacks the executable. |
 | E500 | fontgen | fontgen failed for a family. |
-| E600 / E601 / E604 | compile | Compile/link failed · no generated sources · CPPUX source/plugin option or build failure. |
+| E600 / E601 / E602 / E604 / E605 | compile | Compile/link failed · no generated sources · missing runtime contract header · CPPUX source/plugin option or build failure · bad `--runtime-root`. |
 | E701 / E705 / E706 | AI | CXUI-B node budget · bad magic/version/opcode · action without capability check. |
 | E710 / E711 | ai_desktop | AI presentation without fallback · missing copilot section. |
 | E900 / E901 | package/image | No prior build output · unknown format. |

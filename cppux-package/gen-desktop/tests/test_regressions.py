@@ -111,6 +111,59 @@ class RegressionTests(unittest.TestCase):
             artifact.write_bytes(b"archive")
             self.assertEqual(_find_cppux_library(root, "linux"), artifact)
 
+    def test_svg_paths_with_arcs_and_smooth_curves_parse(self):
+        from cppux_build import material
+        from cppux_build.assets import _svg_path, rasterize
+        for name, path in material.FALLBACK.items():
+            polys = _svg_path(f'<svg><path d="{path}"/></svg>')
+            self.assertTrue(polys, name)
+            self.assertTrue(all(len(poly) >= 3 for poly in polys), name)
+            coverage = rasterize(polys, 16.0)
+            self.assertEqual(len(coverage), 16 * 16)
+            self.assertGreater(max(coverage), 0, name)
+
+    def test_material_icons_do_not_require_a_material_tag(self):
+        import tempfile
+        from types import SimpleNamespace
+        from cppux_build import assets
+        spec = SimpleNamespace(name="icons", kind="material", source="material:rounded",
+                               options={"sizes": [16.0]}, resolved=None)
+        manifest = {"assets": [], "budget_bytes": 0}
+        with tempfile.TemporaryDirectory() as td:
+            res = Path(td) / "resources"
+            for d in ("icons", "images", "sounds"):
+                (res / d).mkdir(parents=True)
+            assets._icons(spec, res, {"cache_dir": td, "material_offline": True}, manifest)
+            self.assertEqual(manifest["assets"][0]["material_tag"], "v1.0.0")
+            self.assertEqual(manifest["assets"][0]["sizes"], [16])
+
+    def test_unsafe_component_names_are_rejected(self):
+        report = Report()
+        validate_semantic({"metadata": {"name": "../escape"}, "kind": "full_desktop",
+                           "target": {}}, report, None)
+        self.assertTrue(any(d.code == "E020" for d in report.errors))
+
+    def test_package_requires_a_built_executable(self):
+        import tempfile
+        from cppux_build.package import make
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td)
+            (out / "bin").mkdir()
+            args = type("A", (), {"download": None, "arch": "x86_64"})()
+            with self.assertRaises(CppuxError) as ctx:
+                make("cxpkg", out, {"metadata": {"name": "demo"}, "kind": "full_desktop"},
+                     args, None)
+            self.assertEqual(ctx.exception.diag.code, "E900")
+
+    def test_vm_bytecode_uses_resolved_import_specs(self):
+        from cppux_build.cx.parser import parse
+        from cppux_build.imports import collect
+        from cppux_build.cx.compiler import compile_module
+        st = parse('from "lib::ui" import ui\n', "test.cx")
+        specs = {s.name: s for s in collect(st)}
+        mod = compile_module("demo", st, specs)
+        self.assertTrue(mod.imports)
+
     def test_cppux_windows_import_library_is_found(self):
         import tempfile
         from pathlib import Path
@@ -123,3 +176,89 @@ class RegressionTests(unittest.TestCase):
             artifact.write_bytes(b"archive")
             self.assertEqual(_find_cppux_library(root, "windows"), artifact)
 
+    def test_runtime_root_wires_include_and_lib_subdirs(self):
+        from cppux_build.build import apply_runtime_root
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "include").mkdir(); (root / "lib").mkdir()
+            args = type("A", (), {"runtime_root": str(root),
+                                  "include_path": [], "lib_path": []})()
+            apply_runtime_root(args)
+            self.assertIn(str(root / "include"), args.include_path)
+            self.assertIn(str(root / "lib"), args.lib_path)
+
+    def test_runtime_root_accepts_flat_tree(self):
+        from cppux_build.build import apply_runtime_root
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            args = type("A", (), {"runtime_root": str(root),
+                                  "include_path": [], "lib_path": []})()
+            apply_runtime_root(args)
+            self.assertIn(str(root), args.include_path)
+            self.assertIn(str(root), args.lib_path)
+
+    def test_runtime_root_missing_directory_is_e605(self):
+        from cppux_build.build import apply_runtime_root
+        args = type("A", (), {"runtime_root": "/nonexistent/runtime/root",
+                              "include_path": [], "lib_path": []})()
+        with self.assertRaises(CppuxError) as ctx:
+            apply_runtime_root(args)
+        self.assertEqual(ctx.exception.diag.code, "E605")
+
+    def test_missing_runtime_headers_raises_e602(self):
+        from cppux_build.build import check_runtime
+        args = type("A", (), {"include_path": []})()
+        with self.assertRaises(CppuxError) as ctx:
+            check_runtime(args, "aot")
+        self.assertEqual(ctx.exception.diag.code, "E602")
+        self.assertIn("cppux_app.hpp", str(ctx.exception.diag.msg))
+
+    def test_runtime_headers_present_passes(self):
+        from cppux_build.build import check_runtime
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "cppux").mkdir()
+            (root / "cppux_app.hpp").write_text("// runtime\n")
+            (root / "cppux" / "host.hpp").write_text("// runtime\n")
+            args = type("A", (), {"include_path": [str(root)]})()
+            check_runtime(args, "aot")
+    def test_aot_emitter_uses_cx_namespace_for_script_helpers(self):
+        from cppux_build.cx.parser import parse
+        from cppux_build.cx.emitter import emit
+        src = (
+            'from "lib::ui" import ui\n'
+            'on boot:\n'
+            '    ui.toast(f"hi {ui.title}")\n'
+            '    xs = [1, 2, 3]\n'
+            '    for i in xs:\n'
+            '        ui.set("a", i)\n'
+        )
+        st = parse(src, "test.cx")
+        out = emit("demo", st, {}, False)
+        self.assertIn("using cx::value;", out)
+        self.assertIn("using cx::truthy;", out)
+        self.assertIn("cx::method(", out)
+        self.assertIn("cx::attr(", out)
+        self.assertIn("cx::fmt(", out)
+        self.assertIn("cx::items(", out)
+        self.assertNotIn("cppux::value", out)
+        self.assertNotIn("cppux::method", out)
+        # The native application facade is not part of the scripting layer.
+        self.assertIn("cppux::client_app&", out)
+
+    def test_aot_emitter_uses_cx_for_async_and_errors(self):
+        from cppux_build.cx.parser import parse
+        from cppux_build.cx.emitter import emit
+        src = (
+            'from "lib::ui" import ui\n'
+            'def load():\n'
+            '    try:\n'
+            '        r = await ui.fetch()\n'
+            '    except as e:\n'
+            '        ui.log(e)\n'
+        )
+        out = emit("demo", parse(src, "test.cx"), {}, False)
+        self.assertIn("cx::task<", out)
+        self.assertIn("cx::host_error", out)
+        self.assertNotIn("cppux::task", out)
+        self.assertNotIn("cppux::host_error", out)

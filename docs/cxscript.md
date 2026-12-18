@@ -96,13 +96,13 @@ Option values are constants (string/number/bool/list/identifier). A `def` inside
 
 Each module becomes `gen/<name>.cpp` in `namespace cppux_gen::<name>`:
 
-- Module-level assignments → `static cppux::value` globals; functions → `static value f(value…)`; handlers → `on_<event>` registered by `register_handlers(app)`.
-- Any `await` in a body makes it a coroutine: `cppux::task<value>` / `cppux::task<void>` with `co_await`/`co_return`.
-- Attribute calls `obj.m(args)` → `cppux::method(obj, "m", args…)` — deliberately identical dispatch to the VM's `CALL_METHOD`, so behavior matches across backends.
-- Operators map to `cppux::` helpers (`truthy, items, get, len, attr, safe_attr, coalesce, contains, pow, idiv, fmt, chain_step, list, record`); `try/except` catches `cppux::host_error`; `visit` registers add/update/remove lambdas via `cppux::visit`.
+- Module-level assignments → `static cx::value` globals; functions → `static value f(value…)`; handlers → `on_<event>` registered by `register_handlers(app)`.
+- Any `await` in a body makes it a coroutine: `cx::task<value>` / `cx::task<void>` with `co_await`/`co_return`.
+- Attribute calls `obj.m(args)` → `cx::method(obj, "m", args…)` — deliberately identical dispatch to the VM's `CALL_METHOD`, so behavior matches across backends.
+- Operators map to `cx::` helpers (`truthy, items, get, len, attr, safe_attr, coalesce, contains, pow, idiv, fmt, chain_step, list, record`); `try/except` catches `cx::host_error`; `visit` registers add/update/remove lambdas via `cx::visit`.
 - Imports include `gen/imports/<name>.hpp`; `app.cpp` calls `imports::load_all()`, `register_host()`, each module's `register_handlers`, then `attach_vm` when present, then `app.run()`.
 
-These helpers live in the runtime contract headers (`cppux_app.hpp`, `cppux/value.hpp`, `cppux/host.hpp`) supplied by the `libcppux` distribution.
+These helpers live in the `cx` scripting namespace, provided by the runtime contract headers (`cppux_app.hpp`, `cx/value.hpp`, `cppux/host.hpp`) supplied by the `libcppux` distribution. The native UI library keeps its own CSS-style `cppux::value`, so the two never collide.
 
 ## 9. VM lowering — the CXB1 container
 

@@ -76,7 +76,7 @@ Third parties add devices/fonts by implementing the interface and registering an
 
 ## 4. Common types (`common.h`)
 
-- **Units & value:** `unit {px, pt, em, pct, auto_}`; `value(double, unit)` with `to_px(parent, font)`, `str()`, `is_auto()`; literals `24_px`, `12_pt`, `1.5_em`, `100_pct`. (This CSS-style `value` is distinct from the script `cppux::value` in the runtime contract.)
+- **Units & value:** `unit {px, pt, em, pct, auto_}`; `value(double, unit)` with `to_px(parent, font)`, `str()`, `is_auto()`; literals `24_px`, `12_pt`, `1.5_em`, `100_pct`. (This CSS-style `value` lives in `cppux`; the script runtime's dynamic value is `cx::value`, so the two namespaces never collide.)
 - **Color:** double RGBA; constructors from components, name, or `0xRRGGBB`; `rgb/hsl/hex` factories; `lighter/darker/alpha`; `hex()`/`rgb()` packing; named constants incl. `transparent()`.
 - **Geometry:** `point`, `rect` with `right/bottom/contains/intersect`.
 - **Events:** `event_type` (click/double_click/mouse_*/key_*/focus/blur/resize/paint/close/touch_*/scroll/wheel/client_*); `serialized_event` is a POD covering mouse, wheel, key + modifiers, resize, touch points (up to 10), and client id — the same struct is used for local dispatch and the remote transport. `key` and `mouse_button` enums; `cursor_type`.
