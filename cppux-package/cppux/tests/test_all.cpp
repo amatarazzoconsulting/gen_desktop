@@ -579,6 +579,11 @@ TEST(control_elements_paint_accent) {
   auto& sl = create<slider>();    sl.value(0.75);  root->add(sl);
   auto& tg = create<toggle>();    tg.checked(true);root->add(tg);
   auto& cb = create<checkbox>();  cb.checked(true);root->add(cb);
+  root->add(create<spinner>());
+  root->add(create<dialog>("Hi"));
+  auto& tbs = create<tabs>(); root->add(tbs);
+  auto& tb1 = create<tab>("a"); tbs.add(tb1);
+  auto& tb2 = create<tab>("b"); tb2.selected(true); tbs.add(tb2);
   root->layout({0,0,240,160}, p);
   serialized_event se; se.type = event_type::click;
   se.mouse_x = sl.box().x + sl.box().w*0.5;
