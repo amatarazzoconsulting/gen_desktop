@@ -98,6 +98,9 @@ private:
   std::variant<std::monostate,bool,double,std::string,array_t,object_t,std::shared_ptr<void>> v_;
 };
 using resume_fn = std::function<void(value, std::string)>;
+// Outgoing handles own a shared_ptr box. Incoming calls borrow that box and
+// retain its pointee, rather than wrapping/deleting the box on every call.
+inline void destroy_shared_handle(void* p) { delete static_cast<std::shared_ptr<void>*>(p); }
 inline cx_pod marshal(const value& v){
   switch(v.type()){
     case value::kind::null: return cx_null();
@@ -116,7 +119,7 @@ inline cx_pod marshal(const value& v){
     }
     case value::kind::handle: {
       auto* box = new std::shared_ptr<void>(v.handle_ptr());
-      return cx_handle(box, [](void* p){ delete static_cast<std::shared_ptr<void>*>(p); });
+      return cx_handle(box, destroy_shared_handle);
     }
   }
   return cx_null();
@@ -138,6 +141,8 @@ inline value unmarshal(cx_pod p){
     }
     case CX_HANDLE: {
       void* ptr=p.as.handle.ptr; void(*dtor)(void*)=p.as.handle.dtor;
+      if (ptr && dtor == destroy_shared_handle)
+        return value::box(*static_cast<std::shared_ptr<void>*>(ptr));
       return value::box(std::shared_ptr<void>(ptr, [dtor,ptr](void*){ if(dtor) dtor(ptr); }));
     }
     default: return value::null();

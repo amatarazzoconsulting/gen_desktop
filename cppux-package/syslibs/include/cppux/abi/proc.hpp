@@ -184,7 +184,7 @@ inline std::string narrow(const std::wstring& w) {
 }
 
 inline value run_argv(const std::vector<std::string>& argv, bool capture,
-                      int timeout_ms) {
+                      int timeout_ms, int stdin_fd = -1) {
   if (!detail_proc::argv_valid(argv))
     return invalid("run: empty argv");
 
@@ -203,6 +203,12 @@ inline value run_argv(const std::vector<std::string>& argv, bool capture,
     return errno_fail("run: fork");
   }
   if (pid == 0) {
+    // Borrow a caller-prepared input stream (e.g. an anonymous secret pipe).
+    if (stdin_fd >= 0) {
+      if (dup2(stdin_fd, STDIN_FILENO) < 0) _exit(127);
+      if (stdin_fd != STDIN_FILENO) close(stdin_fd);
+      else fcntl(STDIN_FILENO, F_SETFD, 0);
+    }
     if (capture) {
       dup2(pipefd[1], STDOUT_FILENO);
       dup2(pipefd[1], STDERR_FILENO);

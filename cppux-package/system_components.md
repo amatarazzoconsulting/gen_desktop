@@ -1608,7 +1608,7 @@ value call(std::string_view m,const value* a,size_t n){
       std::vector<unsigned char> ct(pt.size()+16); int len=0,ctlen=0;
       okc&=EVP_EncryptInit_ex(ctx,EVP_aes_256_gcm(),nullptr,nullptr,nullptr);
       okc&=EVP_CIPHER_CTX_ctrl(ctx,EVP_CTRL_GCM_SET_IVLEN,12,nullptr);
-      okc&=EVP_EncryptInit_ex(ctx,nullptr,nullptr,key.data(),iv);
+      okc&=EVP_EncryptInit_ex(ctx,nullptr,nullptr,reinterpret_cast<const unsigned char*>(key.data()),iv);
       okc&=EVP_EncryptUpdate(ctx,ct.data(),&len,reinterpret_cast<const unsigned char*>(pt.data()),int(pt.size())); ctlen=len;
       okc&=EVP_EncryptFinal_ex(ctx,ct.data()+len,&len); ctlen+=len;
       okc&=EVP_CIPHER_CTX_ctrl(ctx,EVP_CTRL_GCM_GET_TAG,16,tag);
@@ -1618,7 +1618,7 @@ value call(std::string_view m,const value* a,size_t n){
       std::vector<unsigned char> pt(ct.size()+16); int len=0,ptlen=0;
       okc&=EVP_DecryptInit_ex(ctx,EVP_aes_256_gcm(),nullptr,nullptr,nullptr);
       okc&=EVP_CIPHER_CTX_ctrl(ctx,EVP_CTRL_GCM_SET_IVLEN,int(iv.size()),nullptr);
-      okc&=EVP_DecryptInit_ex(ctx,nullptr,nullptr,key.data(),reinterpret_cast<const unsigned char*>(iv.data()));
+      okc&=EVP_DecryptInit_ex(ctx,nullptr,nullptr,reinterpret_cast<const unsigned char*>(key.data()),reinterpret_cast<const unsigned char*>(iv.data()));
       okc&=EVP_DecryptUpdate(ctx,pt.data(),&len,reinterpret_cast<const unsigned char*>(ct.data()),int(ct.size())); ptlen=len;
       okc&=EVP_CIPHER_CTX_ctrl(ctx,EVP_CTRL_GCM_SET_TAG,int(tag.size()),const_cast<char*>(tag.data()));
       int fin=EVP_DecryptFinal_ex(ctx,pt.data()+len,&len);
