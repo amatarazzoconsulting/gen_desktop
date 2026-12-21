@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <chrono>
 #endif
 using namespace cppux;
 using namespace cppux::sys;
@@ -124,7 +125,9 @@ value launch_exec(const std::vector<std::string>& args) {
   for (auto& s : args) argv.push_back(const_cast<char*>(s.c_str()));
   argv.push_back(nullptr);
   int error_pipe[2];
-  if (pipe2(error_pipe, O_CLOEXEC)) return errno_fail("launch pipe");
+  // The protocol writes at most two small atomic status records, so the
+  // nonblocking writer cannot fill the pipe. Never block after poll readiness.
+  if (pipe2(error_pipe, O_CLOEXEC | O_NONBLOCK)) return errno_fail("launch pipe");
   pid_t pid = fork();
   if (pid < 0) {
     int error = errno; close(error_pipe[0]); close(error_pipe[1]); errno = error;
@@ -163,9 +166,19 @@ value launch_exec(const std::vector<std::string>& args) {
   struct status { pid_t pid; int error; } result{};
   pid_t launched_pid = -1; int error = 0;
   size_t filled = 0;
+  bool timed_out = false;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
   for (;;) {
+    auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+        deadline - std::chrono::steady_clock::now()).count();
+    if (remaining <= 0) { timed_out = true; break; }
+    pollfd ready{error_pipe[0], POLLIN, 0};
+    int polled = poll(&ready, 1, int(remaining));
+    if (polled < 0 && errno == EINTR) continue;
+    if (polled < 0) { error = errno; break; }
+    if (!polled) continue; // Recheck the same deadline, including after EINTR.
     ssize_t got = read(error_pipe[0], reinterpret_cast<char*>(&result) + filled, sizeof result - filled);
-    if (got < 0 && errno == EINTR) continue;
+    if (got < 0 && (errno == EINTR || errno == EAGAIN)) continue;
     if (got < 0) { error = errno; break; }
     if (!got) { if (filled) error = EIO; break; }
     filled += size_t(got);
@@ -176,6 +189,13 @@ value launch_exec(const std::vector<std::string>& args) {
     }
   }
   close(error_pipe[0]);
+  if (timed_out) {
+    // setsid made the intermediate child the process-group leader. Cancel the
+    // detached exec even if its PID record never arrived; our child is already
+    // reaped above, and no reaper thread or descriptor survives this call.
+    kill(-pid, SIGKILL);
+    return timeout("launch exec acknowledgement timed out after 5s");
+  }
   if (error || launched_pid <= 0) {
     errno = error ? error : EIO;
     return errno_fail("launch exec");
