@@ -105,7 +105,7 @@ alternate hinting. Such options do not regenerate the stored glyphs. Use an
 OS/FreeType backend when those features are required. No runtime FreeType is
 needed: configure `-DCPPUX_USE_FREETYPE=OFF -DCPPUX_USE_HARFBUZZ=OFF
 -DCPPUX_USE_FONTCONFIG=OFF`; add `-DCPPUX_BUILD_TOOLS=OFF` on runtime-only systems
-without FreeType development files.
+without FreeType development files (tools default to OFF when FreeType is not found).
 
 CTest adds conversion, info, malformed-input, round-trip and software-painter
 render checks when tools and a test font exist. Set

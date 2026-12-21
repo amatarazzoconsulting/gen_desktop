@@ -1,4 +1,6 @@
 #include "../src/text/native_data.h"
+#include "../src/text/freetype_metrics.h"
+#include "font_atlas.h"
 #include "cppux/text/utf8.h"
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -136,7 +138,7 @@ int main(int argc, char **argv) {
       m.ascender = px(sm.ascender);
       m.descender = px(sm.descender);
       m.line_gap = px(sm.height) - m.ascender + m.descender;
-      m.x_height = size * .5;
+      m.x_height = freetype_x_height(f.v, size);
       m.cap_height = size * .7;
       m.underline_pos = -px(f.v->underline_position);
       m.underline_thickness = px(f.v->underline_thickness);
@@ -184,11 +186,10 @@ int main(int argc, char **argv) {
           y += row + 1;
           row = 0;
         }
-        if (y + g.h > 8192)
-          throw std::runtime_error("atlas too large; reduce charset/size");
+        const auto padded_height = cppux::tools::atlas_height(y, g.h);
         g.x = x;
         g.y = y;
-        s.height = std::max(s.height, y + g.h + 1);
+        s.height = std::max(s.height, padded_height);
         s.pixels.resize(size_t(s.width) * s.height);
         for (uint32_t j = 0; j < g.h; ++j)
           std::copy_n(b.buffer +
