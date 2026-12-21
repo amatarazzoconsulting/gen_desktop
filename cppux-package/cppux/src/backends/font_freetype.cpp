@@ -3,6 +3,7 @@
 #include <ft2build.h>
 #include FT_FREETYPE_H
 #include FT_ADVANCES_H
+#include FT_OUTLINE_H
 #include FT_LCD_FILTER_H
 #ifdef CPPUX_HAS_FONTCONFIG
 #  include <fontconfig/fontconfig.h>
@@ -21,7 +22,6 @@ FT_Library g_ft = nullptr;
 std::once_flag g_ft_once;
 void ensure_ft(){ std::call_once(g_ft_once,[]{ FT_Init_FreeType(&g_ft); }); }
 
-FT_Load_Glyph_Flags_UNUSED_PLACEHOLDER   // (removed; see flags below)
 
 int load_flags(const text::render_options& o) {
   int f = FT_LOAD_DEFAULT;
@@ -37,7 +37,7 @@ int load_flags(const text::render_options& o) {
   if (o.rounding == text::advance_rounding::fractional) f |= FT_LOAD_IGNORE_TRANSFORM;
   return f;
 }
-int render_mode(const text::render_options& o) {
+FT_Render_Mode render_mode(const text::render_options& o) {
   if (o.aa == text::antialias::none) return FT_RENDER_MODE_MONO;
   if (o.aa == text::antialias::lcd_rgb || o.aa == text::antialias::lcd_bgr) return FT_RENDER_MODE_LCD;
   return FT_RENDER_MODE_NORMAL;
@@ -75,8 +75,7 @@ public:
     m_.ascender  = px(sm.ascender);
     m_.descender = px(sm.descender);
     m_.line_gap  = px(sm.height) - (m_.ascender - m_.descender);
-    double upm = m_.units_per_em;
-    m_.x_height  = f_->os2_version ? double(f_->x_height)*size_px_/upm : size_px_*0.5;
+    m_.x_height  = size_px_*0.5;
     m_.cap_height= size_px_*0.7;
     m_.underline_pos       = -px(f_->underline_position);
     m_.underline_thickness =  px(f_->underline_thickness);
