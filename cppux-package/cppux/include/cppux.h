@@ -11,6 +11,7 @@
 #include "cppux/text/utf8.h"
 #include "cppux/text/font.h"
 #include "cppux/text/font_manager.h"
+#include "cppux/text/native_font.h"
 #include "cppux/text/layout.h"
 #include "cppux/render/painter.h"
 #include "cppux/canvas.h"

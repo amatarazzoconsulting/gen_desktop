@@ -3,6 +3,7 @@
 #include "font.h"
 #include <shared_mutex>
 #include <list>
+#include <map>
 
 namespace cppux::text {
 
@@ -69,9 +70,10 @@ private:
   std::vector<std::unique_ptr<font_backend>> backends_;
   std::unordered_map<std::string, bool> enabled_;
   std::unordered_map<std::string, std::shared_ptr<resolved_font>> faces_;
-  std::unordered_map<std::string, std::shared_ptr<font_face>> files_;
-  mutable std::unordered_map<uint64_t, std::shared_ptr<glyph_bitmap>> glyphs_;
-  mutable std::list<uint64_t> lru_;
+  std::unordered_map<std::string, std::string> files_; // alias -> reopen at requested size
+  using glyph_key = std::pair<uint64_t,uint64_t>; // face identity + raster identity
+  mutable std::map<glyph_key, std::shared_ptr<glyph_bitmap>> glyphs_;
+  mutable std::list<glyph_key> lru_;
   size_t glyph_cap_ = 8192;
   mutable font_stats stats_;
 };

@@ -5,6 +5,7 @@
 
 namespace cppux {
 void register_backend_builtin_font();
+void register_backend_native_font();
 void register_backend_headless_device();
 void register_backend_remote_device();
 #ifdef CPPUX_HAS_FREETYPE
@@ -34,6 +35,7 @@ void register_all_backends() {
   std::call_once(once, []{
     // fonts: highest priority first inside the registry
     register_backend_builtin_font();
+    register_backend_native_font();
 #ifdef CPPUX_HAS_FREETYPE
     register_backend_freetype_font();
 #endif

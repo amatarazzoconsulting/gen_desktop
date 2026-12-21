@@ -80,6 +80,15 @@ def build_parser():
     l.add_argument("--arch", choices=list(TRIPLES)); l.add_argument("--script-mode", default="aot")
     l.add_argument("--strict", action="store_true"); l.add_argument("--report", choices=["text","json"], default="text")
 
+    fonts = sub.add_parser("fonts", help="convert TTF/OTF with the native C++ gen_font program")
+    fonts.add_argument("input", nargs="?")
+    fonts.add_argument("--output", "-o")
+    fonts.add_argument("--sizes", default="12,16,24,32")
+    fonts.add_argument("--ranges", default="U+0020-007E")
+    fonts.add_argument("--charset", default="")
+    fonts.add_argument("--info", metavar="FONT.cxf")
+    fonts.add_argument("--converter", default="gen_font", help="path to built/installed gen_font")
+
     sub.add_parser("schema")
     m = sub.add_parser("migrate"); m.add_argument("input")
     pv = sub.add_parser("preview"); dl(pv); pv.add_argument("input"); pv.add_argument("output")
@@ -143,6 +152,9 @@ def main(argv=None):
 
 def _dispatch(args, log):
     from . import commands, libs
+    if args.cmd == "fonts":
+        from .fonts import convert
+        return convert(args)
     if args.cmd == "build":     return do_build(args, log)
     if args.cmd == "lint":      return do_lint(args)
     if args.cmd == "fetch":     return do_fetch(args, log)

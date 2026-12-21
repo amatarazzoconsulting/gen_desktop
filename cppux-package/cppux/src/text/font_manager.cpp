@@ -94,7 +94,8 @@ bool font_manager::load_font_file(const std::string& path, const std::string& al
   for (auto& b : backends_) {
     font_request r; r.file = path; r.families = {alias};
     std::string err;
-    if (auto f = b->open(r,&err)) { files_[alias]=f; faces_.clear(); return true; }
+    if (b->name()=="builtin") continue; // builtin accepts anything: it cannot validate a file
+    if (auto f = b->open(r,&err)) { files_[alias]=path; faces_.clear(); return true; }
   }
   return false;
 }
@@ -110,13 +111,16 @@ std::shared_ptr<resolved_font> font_manager::resolve(const font_request& req) {
   std::lock_guard<std::shared_mutex> lk(mtx_);
 
   auto fit = files_.find(req.families.empty()? "" : req.families.front());
-  if (fit != files_.end()) rf->primary = fit->second;
+  font_request effective=req;
+  if (req.file.empty() && fit != files_.end()) effective.file=fit->second;
 
   for (auto& b : backends_) {
     auto en = enabled_.find(b->name());
     if (en != enabled_.end() && !en->second) continue;
     std::string err;
-    auto f = b->open(req, &err);
+    auto fallback=effective;
+    if (rf->primary && rf->primary->backend()=="native") fallback.file.clear();
+    auto f = b->open(fallback, &err);
     if (!f) continue;
     if (!rf->primary) rf->primary = f;
     else rf->chain.push_back(f);            // same family, other backend → fallback
@@ -205,7 +209,7 @@ double font_manager::measure(std::string_view s, const std::shared_ptr<resolved_
 // ---------------------------------------------------------------- glyph cache
 std::shared_ptr<glyph_bitmap> font_manager::rasterize(font_face* face, const raster_spec& spec) {
   if (!face) return nullptr;
-  const uint64_t k = spec.key();
+  const glyph_key k{face->cache_identity(), spec.key()};
   { std::shared_lock<std::shared_mutex> lk(mtx_);
     auto it = glyphs_.find(k);
     if (it != glyphs_.end()) { ++stats_.glyph_hits; return it->second; } }

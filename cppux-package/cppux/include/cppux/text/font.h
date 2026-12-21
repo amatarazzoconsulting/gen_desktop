@@ -4,6 +4,7 @@
 #include "../backend/registry.h"
 #include <memory>
 #include <optional>
+#include <atomic>
 
 namespace cppux::text {
 
@@ -146,7 +147,11 @@ struct font_capabilities {
 // ============================================================ backend contract
 class CPPUX_API font_face {
 public:
+  font_face() = default;
+  font_face(const font_face&) {} // copied faces still get their own cache identity
+  font_face& operator=(const font_face&) { return *this; }
   virtual ~font_face() = default;
+  uint64_t cache_identity() const { return cache_id_; }
   virtual std::string backend()  const = 0;
   virtual std::string family()   const = 0;
   virtual font_metrics metrics() const = 0;
@@ -162,6 +167,9 @@ public:
                      std::vector<positioned_glyph>& out) { return false; }
 
   virtual bool rasterize(const raster_spec&, glyph_bitmap& out) = 0;
+private:
+  inline static std::atomic<uint64_t> next_cache_id_{1};
+  const uint64_t cache_id_ = next_cache_id_.fetch_add(1, std::memory_order_relaxed);
 };
 
 class CPPUX_API font_backend {
