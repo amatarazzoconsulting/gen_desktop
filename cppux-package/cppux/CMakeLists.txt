@@ -5,9 +5,9 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
-option(CPPUX_BUILD_TOOLS "Build gen_font (requires FreeType)" ON)
-option(CPPUX_USE_FREETYPE "Enable FreeType runtime backend" ON)
 find_package(Freetype QUIET)
+option(CPPUX_BUILD_TOOLS "Build gen_font (requires FreeType)" ${Freetype_FOUND})
+option(CPPUX_USE_FREETYPE "Enable FreeType runtime backend" ON)
 
 option(CPPUX_BUILD_EXAMPLES "Build examples" ON)
 option(CPPUX_BUILD_TESTS    "Build tests"    ON)
@@ -125,6 +125,13 @@ endif()
 
 if(CPPUX_BUILD_TESTS)
   enable_testing()
+  add_test(NAME configure-without-freetype
+    COMMAND ${CMAKE_COMMAND}
+      -DCPPUX_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+      -DCPPUX_BINARY_DIR=${CMAKE_CURRENT_BINARY_DIR}/no-freetype
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/configure_without_freetype.cmake)
+  add_executable(gen-font-atlas-tests tests/test_font_atlas.cpp)
+  add_test(NAME gen-font-atlas-tests COMMAND gen-font-atlas-tests)
   if(CPPUX_BUILD_TOOLS)
     set(CPPUX_TEST_FONT "" CACHE FILEPATH "TTF/OTF used for gen_font round-trip tests")
     if(NOT CPPUX_TEST_FONT)
@@ -136,6 +143,11 @@ if(CPPUX_BUILD_TESTS)
     if(CPPUX_TEST_FONT)
       add_executable(cppux-native-font-tests tests/test_native_font.cpp)
       target_link_libraries(cppux-native-font-tests PRIVATE cppux)
+      if(CPPUX_USE_FREETYPE AND Freetype_FOUND AND UNIX AND NOT APPLE)
+        add_executable(cppux-freetype-metrics-tests tests/test_freetype_metrics.cpp)
+        target_link_libraries(cppux-freetype-metrics-tests PRIVATE cppux Freetype::Freetype)
+        add_test(NAME cppux-freetype-metrics-tests COMMAND cppux-freetype-metrics-tests "${CPPUX_TEST_FONT}")
+      endif()
       add_test(NAME gen-font-convert COMMAND gen_font "${CPPUX_TEST_FONT}" --sizes 12,16,32 --ranges U+0020-007E --charset "éΩ" --output "${CMAKE_CURRENT_BINARY_DIR}/test.cxf")
       set_tests_properties(gen-font-convert PROPERTIES FIXTURES_SETUP native_font)
       add_test(NAME gen-font-info COMMAND gen_font --info "${CMAKE_CURRENT_BINARY_DIR}/test.cxf")

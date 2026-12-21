@@ -5,6 +5,7 @@
 #include FT_ADVANCES_H
 #include FT_OUTLINE_H
 #include FT_LCD_FILTER_H
+#include "../text/freetype_metrics.h"
 #ifdef CPPUX_HAS_FONTCONFIG
 #  include <fontconfig/fontconfig.h>
 #endif
@@ -75,7 +76,7 @@ public:
     m_.ascender  = px(sm.ascender);
     m_.descender = px(sm.descender);
     m_.line_gap  = px(sm.height) - (m_.ascender - m_.descender);
-    m_.x_height  = size_px_*0.5;
+    m_.x_height  = text::freetype_x_height(f_, size_px_);
     m_.cap_height= size_px_*0.7;
     m_.underline_pos       = -px(f_->underline_position);
     m_.underline_thickness =  px(f_->underline_thickness);
