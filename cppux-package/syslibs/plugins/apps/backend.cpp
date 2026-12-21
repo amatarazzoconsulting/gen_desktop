@@ -164,7 +164,7 @@ value launch_exec(const std::vector<std::string>& args) {
   // is reparented; no thread executing plugin code survives the launch call.
   while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {}
   struct status { pid_t pid; int error; } result{};
-  pid_t launched_pid = -1; int error = 0;
+  pid_t forked_pid = -1; int error = 0;
   size_t filled = 0;
   bool timed_out = false;
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
@@ -183,8 +183,11 @@ value launch_exec(const std::vector<std::string>& args) {
     if (!got) { if (filled) error = EIO; break; }
     filled += size_t(got);
     if (filled == sizeof result) {
-      if (result.error) error = result.error;
-      else launched_pid = result.pid;
+      // A PID is only the intermediate child's fork report, NOT an exec
+      // acknowledgement. Exec is confirmed by CLOEXEC EOF, so even a known
+      // forked PID must time out if its exec stalls with the writer open.
+      if (result.error) { error = result.error; break; }
+      forked_pid = result.pid;
       filled = 0;
     }
   }
@@ -196,11 +199,11 @@ value launch_exec(const std::vector<std::string>& args) {
     kill(-pid, SIGKILL);
     return timeout("launch exec acknowledgement timed out after 5s");
   }
-  if (error || launched_pid <= 0) {
+  if (error || forked_pid <= 0) {
     errno = error ? error : EIO;
     return errno_fail("launch exec");
   }
-  return ok({{"pid", value(double(launched_pid))}});
+  return ok({{"pid", value(double(forked_pid))}});
 }
 value call(std::string_view m, const value* a, size_t n) {
   if (m == "back") return unsupported("desktop has no host back navigation");
