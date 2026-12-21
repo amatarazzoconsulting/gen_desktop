@@ -302,6 +302,69 @@ class LinuxBackends(unittest.TestCase):
             self.desktop(d, "user", "missing.desktop", "Exec=/cppux/nonexistent/program\n")
             self.failure(self.apps.call("launch", "missing.desktop"), "notfound")
 
+    def test_apps_launch_exec_ack_timeout(self):
+        compiler = shutil.which("cc")
+        if not compiler:
+            self.skipTest("C compiler required for exec syscall fixture")
+        # Keep execvp stalled with its CLOEXEC acknowledgement fd still open.
+        # Interrupt every other poll to prove retries share one deadline.
+        source = r'''
+#include <unistd.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <errno.h>
+#include <poll.h>
+#include <dlfcn.h>
+#include <time.h>
+int execvp(const char *file, char *const argv[]) {
+  int fd = open(getenv("CPPUX_TEST_EXEC_PID"), O_WRONLY | O_CREAT, 0600);
+  char buf[32];
+  int n = snprintf(buf, sizeof buf, "%ld", (long)getpid());
+  if (fd >= 0) { write(fd, buf, n); close(fd); }
+  for (;;) pause();
+}
+int poll(struct pollfd *p, nfds_t n, int timeout) {
+  static unsigned calls;
+  int (*real)(struct pollfd*,nfds_t,int) = dlsym(RTLD_NEXT, "poll");
+  if (++calls % 2) {
+    struct timespec delay = {0, 20000000};
+    nanosleep(&delay, NULL);
+    errno = EINTR;
+    return -1;
+  }
+  int ready = real(p, n, timeout > 40 ? 40 : timeout);
+  if (!ready) { errno = EINTR; return -1; }
+  return ready;
+}
+'''
+        with tempfile.TemporaryDirectory() as d:
+            library, pidfile = Path(d, "fake-exec.so"), Path(d, "exec.pid")
+            built = subprocess.run([compiler, "-shared", "-fPIC", "-x", "c", "-",
+                                    "-o", str(library), "-ldl"],
+                                   input=source, capture_output=True, text=True, timeout=30)
+            self.assertEqual(built.returncode, 0, built.stderr)
+            env = dict(os.environ, LD_PRELOAD=str(library), CPPUX_TEST_EXEC_PID=str(pidfile))
+            # Also reap the fixture if the regression subprocess times out on
+            # an unfixed build: its double-fork grandchild must not leak.
+            was_subreaper = C.c_int()
+            self.assertEqual(libc.prctl(37, C.byref(was_subreaper), 0, 0, 0), 0)
+            self.assertEqual(libc.prctl(36, 1, 0, 0, 0), 0)
+            try:
+                checked = subprocess.run([sys.executable, __file__, str(ROOT), "--apps-exec-timeout"],
+                                         env=env, capture_output=True, text=True, timeout=8)
+                self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+            finally:
+                if pidfile.exists():
+                    pid = int(pidfile.read_text())
+                    try:
+                        if os.waitpid(pid, os.WNOHANG)[0] == 0:
+                            os.kill(pid, 9)
+                            os.waitpid(pid, 0)
+                    except ChildProcessError:
+                        pass
+                libc.prctl(36, was_subreaper.value, 0, 0, 0)
+
     def test_apps_running_and_terminate_validation(self):
         self.assertIn(os.getpid(), [r["pid"] for r in self.apps.call("running")])
         for pid in (-1, 0, 1, 1.5, float("nan")):
@@ -573,7 +636,41 @@ ssize_t write(int fd, const void *buf, size_t n) {
 
 
 if __name__ == "__main__":
-    if "--can-fake" in sys.argv:
+    if "--apps-exec-timeout" in sys.argv:
+        os.environ["CPPUX_GRANTS"] = "shell"
+        # Adopt/reap the detached fixture here rather than relying on PID 1.
+        assert libc.prctl(36, 1, 0, 0, 0) == 0
+        plugin = Plugin("apps")
+        with tempfile.TemporaryDirectory() as d, LinuxBackends().desktop_env(d):
+            LinuxBackends().desktop(d, "user", "stall.desktop", "Exec=/cppux/stalled-exec\n")
+            fds = len(list(Path("/proc/self/fd").iterdir()))
+            start = time.monotonic()
+            result = plugin.call("launch", "stall.desktop")
+            elapsed = time.monotonic() - start
+            assert not result["ok"] and result["err"].startswith("timeout:"), result
+            assert "exec" in result["err"], result
+            assert 4.5 <= elapsed < 7, elapsed
+            assert len(list(Path("/proc/self/fd").iterdir())) == fds
+            assert plugin.call("recent") == []
+            pidfile = Path(os.environ["CPPUX_TEST_EXEC_PID"])
+            pid = int(pidfile.read_text())
+            deadline = time.monotonic() + 1
+            while True:
+                reaped, status = os.waitpid(pid, os.WNOHANG)
+                if reaped:
+                    assert os.WIFSIGNALED(status) and os.WTERMSIG(status) == 9, status
+                    pidfile.unlink()
+                    break
+                assert time.monotonic() < deadline, "timed-out exec was not killed"
+                time.sleep(0.01)
+            try:
+                os.waitpid(-1, os.WNOHANG)
+            except ChildProcessError:
+                pass
+            else:
+                raise AssertionError("launch left an unreaped child")
+            print(f"exec acknowledgement: {result['err']} ({elapsed:.2f}s); no fd/child leaks")
+    elif "--can-fake" in sys.argv:
         os.environ["CPPUX_GRANTS"] = "serial"
         fixture = C.CDLL(None)
         fixture.cx_test_can_mode.argtypes = [C.c_int]
