@@ -177,7 +177,10 @@ public:
     value as = value::array(); for (auto& a : asyncs_) as.push(value(a));
     r.set("platforms", ps); r.set("async", as);
     if (active_ && active_->caps) {
-      try { for (auto& kv : active_->caps().as_obj()) r.set(kv.first, kv.second); }
+      try {
+        value backend_caps = active_->caps();
+        for (auto& kv : backend_caps.as_obj()) r.set(kv.first, kv.second);
+      }
       catch (...) {}
     }
     return r;

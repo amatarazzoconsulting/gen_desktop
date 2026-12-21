@@ -42,13 +42,66 @@ Twenty-eight libraries, in catalog order:
 | installer, auth, vault, crypto, power | hand-written |
 | sensors, haptics, telephony, camera, vision | hand-written |
 | gfx | hand-written |
-| ui, apps, audio, net, ai, speech, midi, serial | honest stub |
+| net, serial, apps | hand-written Linux |
+| ui, audio, ai, speech, midi | honest stub |
 
-The eight stubs register nothing: `available()` returns false and every call
+The five stubs register nothing: `available()` returns false and every call
 returns a typed `unsupported:` failure instead of pretending to succeed. This
 matches the honest status recorded in the reference document. Wire an OS API in
 `backend.cpp` and register it with the facade to make a stub functional; the
 script-visible API stays identical.
+
+### Linux net, serial and apps
+
+The catalog names and generated facades are unchanged. On Windows/macOS these
+three backends remain unsupported. Linux availability means the base OS
+facilities are present, not that Wi-Fi, a serial device or a CAN interface exists.
+
+- **net**: `interfaces()` returns name/up/loopback/operstate/carrier/wireless and
+  address records from getifaddrs/sysfs. `online()` is local non-loopback link
+  connectivity with an address, **not Internet reachability**; `status()` returns
+  that boolean, interfaces and a scope note. NetworkManager operations require
+  `nmcli` on PATH and a running daemon. `wireless_state()` returns enabled/disabled,
+  `metered()` a boolean (unknown is unsupported), `networks()` SSID/signal/security/
+  active/interface records. `connect(ssid,password?)` and `disconnect(interface)`
+  require `CPPUX_GRANTS=net.connect` (or `*`). Passwords go to `nmcli --ask` on
+  an anonymous stdin pipe, never argv; non-string/multiline inputs are invalid.
+  No shell is invoked.
+- **serial**: `ports()` lists device-backed sysfs ttys and `/dev/serial/by-id`
+  aliases. I/O requires the `serial` grant. `open(path, options?)` returns an opaque
+  handle; options are `baud` (default 9600), `parity` (none/even/odd),
+  `data_bits` (5–8), `stop_bits` (1–2), `timeout_ms` (default 2000, max 60000).
+  `write(handle,bytes)` returns the byte count, `read(handle,max_bytes=4096)` reads
+  up to that many bytes (1 MiB limit), `close(handle)` releases the descriptor.
+  `modbus_tcp(host,port=502,unit=1,timeout_ms=2000)` returns a handle;
+  `read_registers(handle,address,count)` reads 1–125 holding registers (0x03),
+  `write_register(handle,address,value)` writes one register (0x06). Addresses are
+  zero-based. MBAP, function, length, unit, write echoes and exceptions are checked;
+  I/O/protocol errors invalidate the connection. Socket connect/I/O have deadlines;
+  system DNS resolution can block independently. `can_open(interface)` and
+  `can_send(handle,id,bytes,extended=false)` support classic raw SocketCAN, not CAN FD.
+  CAN sends retry interrupted/busy writes within the channel deadline.
+- **apps**: XDG desktop entries have user-first precedence (including Hidden
+  tombstones); `list()` omits Hidden/NoDisplay. `info(id)` returns the visible
+  entry (`exec` is display-only, `argv` is parsed, `exec_raw` preserves source),
+  `categories()` its category union. `launch(id)` strips file/URL field
+  codes, expands `%c`, `%k`, `%i`, `%%`, and uses argv/fork/exec/setsid, never a
+  shell. Launch double-forks (no plugin-owned reaper threads) and acknowledges
+  exec errors. Invalid Exec entries expose no partial argv.
+  Terminal/working-directory entries and invalid Exec return unsupported.
+  Launch/terminate require the `shell` grant. `running()` reports proc PID/name/
+  cmdline; `terminate(pid)` sends SIGTERM only to a PID greater than 1.
+  `recent()` reads up to 20 IDs from CPPUX launch history under
+  `$XDG_STATE_HOME/cppux/apps-recent` (default `~/.local/state`).
+  `back()` is explicitly unsupported on a desktop.
+
+Hardware-free integration tests (built plugins, ctypes, pty and local TCP server):
+
+```sh
+python3 tests/test_linux_backends.py build
+```
+
+The CAN test is skipped with a reason when no usable `vcan` interface is present.
 
 Only Linux has been compiled and smoke-tested in this tree. Windows and macOS
 code paths (Win32/WinRT, Cocoa/Objective-C++, framework linking) are present in
