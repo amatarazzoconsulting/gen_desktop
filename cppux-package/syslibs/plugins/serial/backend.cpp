@@ -259,7 +259,15 @@ value call(std::string_view m, const value* a, size_t n) {
     can_frame frame{}; frame.can_id = canid_t(a[1].as_num()) | (extended ? CAN_EFF_FLAG : 0);
     frame.can_dlc = static_cast<__u8>(a[2].as_str().size());
     std::memcpy(frame.data, a[2].as_str().data(), frame.can_dlc);
-    ssize_t sent = ::write(c->fd, &frame, sizeof frame);
+    long long deadline = now_ms() + c->timeout_ms;
+    ssize_t sent;
+    for (;;) {
+      if (wait_fd(c->fd, POLLOUT, deadline)) return errno_fail("CAN send");
+      sent = ::write(c->fd, &frame, sizeof frame);
+      if (sent < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+      break;
+    }
+    if (sent >= 0 && sent != sizeof frame) return ioerr("short CAN frame write");
     return sent == sizeof frame ? ok() : errno_fail("CAN send");
 #else
     return unsupported("SocketCAN headers unavailable");

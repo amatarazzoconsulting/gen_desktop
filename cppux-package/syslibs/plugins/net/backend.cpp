@@ -55,11 +55,27 @@ bool nm_present() {
     if (access((dir + "/nmcli").c_str(), X_OK) == 0) return true;
   return false;
 }
-value nm(const std::vector<std::string>& args) {
+value nm(const std::vector<std::string>& args, const std::string& password = "") {
   if (!nm_present()) return unsupported("nmcli not installed");
   std::vector<std::string> cmd{"nmcli", "-t", "--escape", "yes", "--wait", "10"};
+  if (!password.empty()) cmd.push_back("--ask");
   cmd.insert(cmd.end(), args.begin(), args.end());
-  auto r = run_argv(cmd, true, 15000);
+  // Feed --ask on an anonymous pipe, never argv or a named temporary file.
+  // Inputs are bounded below PIPE_BUF, so preparing this before fork cannot
+  // block and the child never inherits a write end.
+  int input[2] = {-1, -1};
+  if (!password.empty()) {
+    if (pipe2(input, O_CLOEXEC)) return errno_fail("nmcli password pipe");
+    std::string line = password + "\n";
+    ssize_t wrote;
+    do { wrote = write(input[1], line.data(), line.size()); } while (wrote < 0 && errno == EINTR);
+    int error = errno; close(input[1]);
+    if (wrote != static_cast<ssize_t>(line.size())) {
+      close(input[0]); errno = error; return ioerr("nmcli password input");
+    }
+  }
+  auto r = run_argv(cmd, true, 15000, input[0]);
+  if (input[0] >= 0) close(input[0]);
   if (!r.get("ok").as_bool()) return r;
   int code = int(r.get("code").as_num());
   if (code == 8) return notfound("NetworkManager is not running");
@@ -97,13 +113,15 @@ value call(std::string_view m, const value* a, size_t n) {
     if (!granted("net.connect")) return require_grant("net.connect", m);
     if (!n || !a[0].is_str() || a[0].as_str().empty()) return invalid("SSID/interface required");
     std::vector<std::string> args;
+    std::string password;
     if (m == "connect") {
+      if (n > 1 && !a[1].is_null() && !a[1].is_str()) return invalid("password must be a string");
+      if (n > 1) password = a[1].as_str();
+      if (password.size() > 1024 || password.find_first_of("\r\n") != std::string::npos ||
+          password.find('\0') != std::string::npos) return invalid("invalid password input");
       args = {"device", "wifi", "connect", a[0].as_str()};
-      if (n > 1 && !a[1].as_str().empty()) {
-        args.push_back("password"); args.push_back(a[1].as_str());
-      }
     } else args = {"device", "disconnect", a[0].as_str()};
-    auto r = nm(args);
+    auto r = nm(args, password);
     return r.get("ok").as_bool() ? ok() : r;
   }
   value r;

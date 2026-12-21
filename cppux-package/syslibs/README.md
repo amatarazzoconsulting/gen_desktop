@@ -64,7 +64,9 @@ facilities are present, not that Wi-Fi, a serial device or a CAN interface exist
   `nmcli` on PATH and a running daemon. `wireless_state()` returns enabled/disabled,
   `metered()` a boolean (unknown is unsupported), `networks()` SSID/signal/security/
   active/interface records. `connect(ssid,password?)` and `disconnect(interface)`
-  require `CPPUX_GRANTS=net.connect` (or `*`). No shell is invoked.
+  require `CPPUX_GRANTS=net.connect` (or `*`). Passwords go to `nmcli --ask` on
+  an anonymous stdin pipe, never argv; non-string/multiline inputs are invalid.
+  No shell is invoked.
 - **serial**: `ports()` lists device-backed sysfs ttys and `/dev/serial/by-id`
   aliases. I/O requires the `serial` grant. `open(path, options?)` returns an opaque
   handle; options are `baud` (default 9600), `parity` (none/even/odd),
@@ -78,12 +80,15 @@ facilities are present, not that Wi-Fi, a serial device or a CAN interface exist
   I/O/protocol errors invalidate the connection. Socket connect/I/O have deadlines;
   system DNS resolution can block independently. `can_open(interface)` and
   `can_send(handle,id,bytes,extended=false)` support classic raw SocketCAN, not CAN FD.
+  CAN sends retry interrupted/busy writes within the channel deadline.
 - **apps**: XDG desktop entries have user-first precedence (including Hidden
   tombstones); `list()` omits Hidden/NoDisplay. `info(id)` returns the visible
   entry (`exec` is display-only, `argv` is parsed, `exec_raw` preserves source),
   `categories()` its category union. `launch(id)` strips file/URL field
   codes, expands `%c`, `%k`, `%i`, `%%`, and uses argv/fork/exec/setsid, never a
-  shell. Terminal/working-directory entries and invalid Exec return unsupported.
+  shell. Launch double-forks (no plugin-owned reaper threads) and acknowledges
+  exec errors. Invalid Exec entries expose no partial argv.
+  Terminal/working-directory entries and invalid Exec return unsupported.
   Launch/terminate require the `shell` grant. `running()` reports proc PID/name/
   cmdline; `terminate(pid)` sends SIGTERM only to a PID greater than 1.
   `recent()` reads up to 20 IDs from CPPUX launch history under

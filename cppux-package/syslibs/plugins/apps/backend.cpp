@@ -96,6 +96,7 @@ std::map<std::string, entry> entries() {
       value cats = value::array();
       for (auto& c : split(kv["Categories"], ';')) if (!c.empty()) cats.push(value(c));
       bool parsed = exec_args(kv["Exec"], kv["Name"], kv["Icon"], it->path().string(), e.argv);
+      if (!parsed) e.argv.clear();
       value argv = value::array();
       for (auto& arg : e.argv) argv.push(value(arg));
       e.visible = kv["Type"] == "Application" && kv["Hidden"] != "true" &&
@@ -131,7 +132,19 @@ value launch_exec(const std::vector<std::string>& args) {
   }
   if (!pid) {
     close(error_pipe[0]);
+    struct status { pid_t pid; int error; };
     if (setsid() >= 0) {
+      pid_t grandchild = fork();
+      if (grandchild > 0) {
+        status result{grandchild, 0};
+        (void)!write(error_pipe[1], &result, sizeof result);
+        _exit(0);
+      }
+      if (grandchild < 0) {
+        status result{0, errno};
+        (void)!write(error_pipe[1], &result, sizeof result);
+        _exit(127);
+      }
       int nullfd = open("/dev/null", O_RDWR);
       if (nullfd >= 0) {
         dup2(nullfd, STDIN_FILENO); dup2(nullfd, STDOUT_FILENO); dup2(nullfd, STDERR_FILENO);
@@ -139,22 +152,35 @@ value launch_exec(const std::vector<std::string>& args) {
         execvp(argv[0], argv.data());
       }
     }
-    int error = errno;
-    (void)!write(error_pipe[1], &error, sizeof error);
+    status result{0, errno};
+    (void)!write(error_pipe[1], &result, sizeof result);
     _exit(127);
   }
   close(error_pipe[1]);
-  int error = 0; ssize_t got;
-  do { got = read(error_pipe[0], &error, sizeof error); } while (got < 0 && errno == EINTR);
+  // Only the short-lived intermediate child is ours to reap. The application
+  // is reparented; no thread executing plugin code survives the launch call.
+  while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {}
+  struct status { pid_t pid; int error; } result{};
+  pid_t launched_pid = -1; int error = 0;
+  size_t filled = 0;
+  for (;;) {
+    ssize_t got = read(error_pipe[0], reinterpret_cast<char*>(&result) + filled, sizeof result - filled);
+    if (got < 0 && errno == EINTR) continue;
+    if (got < 0) { error = errno; break; }
+    if (!got) { if (filled) error = EIO; break; }
+    filled += size_t(got);
+    if (filled == sizeof result) {
+      if (result.error) error = result.error;
+      else launched_pid = result.pid;
+      filled = 0;
+    }
+  }
   close(error_pipe[0]);
-  if (got != 0) {
-    while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {}
-    if (got > 0) errno = error;
+  if (error || launched_pid <= 0) {
+    errno = error ? error : EIO;
     return errno_fail("launch exec");
   }
-  // Reap children without blocking the script or occupying the shared I/O pool.
-  std::thread([pid] { while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {} }).detach();
-  return ok({{"pid", value(double(pid))}});
+  return ok({{"pid", value(double(launched_pid))}});
 }
 value call(std::string_view m, const value* a, size_t n) {
   if (m == "back") return unsupported("desktop has no host back navigation");

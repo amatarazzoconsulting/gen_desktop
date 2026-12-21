@@ -10,6 +10,7 @@ import ctypes as C
 import os
 from pathlib import Path
 import select
+import shutil
 import socket
 import struct
 import subprocess
@@ -229,6 +230,25 @@ class LinuxBackends(unittest.TestCase):
                 cli.write_text("#!/bin/sh\nexit 8\n")
                 self.failure(self.net.call("networks"), "notfound")
 
+    def test_net_password_not_in_argv(self):
+        with tempfile.TemporaryDirectory() as d:
+            cli = Path(d, "nmcli")
+            cli.write_text("#!/bin/sh\ncase \"$*\" in *synthetic-secret*) exit 2;; esac\n"
+                           "case \"$*\" in *--ask*) ;; *) exit 2;; esac\n"
+                           "IFS= read -r password\n"
+                           "[ \"$password\" = 'synthetic-secret' ] || exit 2\n")
+            cli.chmod(0o755)
+            with patch.dict(os.environ, {"PATH": d}):
+                result, error = self.net.call("connect", "Fixture", "synthetic-secret", asynchronous=True)
+                self.assertEqual(error, "")
+                self.assertTrue(result["ok"])
+
+    def test_net_invalid_password(self):
+        for password in (123, True, {}, "bad\nline", "bad\0value", "x" * 1025):
+            result, error = self.net.call("connect", "Fixture", password, asynchronous=True)
+            self.failure(result, "invalid")
+            self.assertTrue(error.startswith("invalid:"))
+
     def desktop_env(self, directory):
         return patch.dict(os.environ, {
             "XDG_DATA_HOME": str(Path(directory, "user")),
@@ -294,6 +314,26 @@ class LinuxBackends(unittest.TestCase):
             if child.poll() is None:
                 child.kill()
                 child.wait()
+
+    def test_apps_invalid_exec_has_no_partial_argv(self):
+        with tempfile.TemporaryDirectory() as d, self.desktop_env(d):
+            self.desktop(d, "user", "invalid.desktop", "Exec=/bin/true %z\n")
+            for entry in (self.apps.call("info", "invalid.desktop"), self.apps.call("list")[0]):
+                self.assertFalse(entry["launchable"])
+                self.assertEqual(entry["argv"], [])
+                self.assertEqual(entry["exec"], "")
+            self.failure(self.apps.call("launch", "invalid.desktop"), "unsupported")
+
+    def test_apps_launch_has_no_reaper_thread(self):
+        with tempfile.TemporaryDirectory() as d, self.desktop_env(d):
+            self.desktop(d, "user", "sleep.desktop", "Exec=/bin/sleep 1\n")
+            threads = len(list(Path("/proc/self/task").iterdir()))
+            result = self.apps.call("launch", "sleep.desktop")
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(len(list(Path("/proc/self/task").iterdir())), threads)
+            status = Path(f"/proc/{int(result['pid'])}/status").read_text()
+            parent = int(next(line.split()[1] for line in status.splitlines() if line.startswith("PPid:")))
+            self.assertNotEqual(parent, os.getpid())
 
     def tty(self, **options):
         master, slave = os.openpty()
@@ -466,6 +506,66 @@ class LinuxBackends(unittest.TestCase):
         finally:
             handle.release()
 
+    def test_can_send_retry_without_hardware(self):
+        compiler = shutil.which("cc")
+        if not compiler:
+            self.skipTest("C compiler unavailable for SocketCAN syscall fixture")
+        # Interpose only the synthetic CAN socket. All calls still cross the
+        # built plugin ABI; no vcan setup or network privileges are needed.
+        source = r'''
+#define _GNU_SOURCE
+#include <sys/socket.h>
+#include <linux/can.h>
+#include <net/if.h>
+#include <poll.h>
+#include <unistd.h>
+#include <string.h>
+#include <errno.h>
+#include <dlfcn.h>
+static int canfd = -1, attempts = 0, mode = 0;
+int cx_test_can_attempts(void) { return attempts; }
+void cx_test_can_mode(int m) { mode = m; attempts = 0; }
+unsigned if_nametoindex(const char *name) {
+  if (!strcmp(name, "cppux-test-can")) return 42;
+  unsigned (*real)(const char*) = dlsym(RTLD_NEXT, "if_nametoindex");
+  return real(name);
+}
+int socket(int domain, int type, int protocol) {
+  int (*real)(int,int,int) = dlsym(RTLD_NEXT, "socket");
+  if (domain != PF_CAN) return real(domain, type, protocol);
+  int pair[2];
+  if (socketpair(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, pair)) return -1;
+  canfd = pair[0]; return canfd;
+}
+int bind(int fd, const struct sockaddr *addr, socklen_t len) {
+  int (*real)(int,const struct sockaddr*,socklen_t) = dlsym(RTLD_NEXT, "bind");
+  return fd == canfd ? 0 : real(fd, addr, len);
+}
+int poll(struct pollfd *p, nfds_t n, int timeout) {
+  int (*real)(struct pollfd*,nfds_t,int) = dlsym(RTLD_NEXT, "poll");
+  if (mode == 1 && n == 1 && p[0].fd == canfd) return 0;
+  return real(p, n, timeout);
+}
+ssize_t write(int fd, const void *buf, size_t n) {
+  ssize_t (*real)(int,const void*,size_t) = dlsym(RTLD_NEXT, "write");
+  if (fd != canfd) return real(fd, buf, n);
+  ++attempts;
+  if (mode == 2) return 1;
+  if (attempts == 1) { errno = EINTR; return -1; }
+  if (attempts == 2) { errno = EAGAIN; return -1; }
+  return real(fd, buf, n);
+}
+'''
+        with tempfile.TemporaryDirectory() as d:
+            library = str(Path(d, "fake-can.so"))
+            built = subprocess.run([compiler, "-shared", "-fPIC", "-x", "c", "-", "-o", library, "-ldl"],
+                                   input=source, capture_output=True, text=True, timeout=30)
+            self.assertEqual(built.returncode, 0, built.stderr)
+            env = dict(os.environ, LD_PRELOAD=library)
+            checked = subprocess.run([sys.executable, __file__, str(ROOT), "--can-fake"],
+                                     env=env, capture_output=True, text=True, timeout=10)
+            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+
     def test_grants_denied_in_fresh_process(self):
         result = subprocess.run([sys.executable, __file__, str(ROOT), "--denied"],
                                 capture_output=True, text=True, timeout=10)
@@ -473,7 +573,28 @@ class LinuxBackends(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if "--denied" in sys.argv:
+    if "--can-fake" in sys.argv:
+        os.environ["CPPUX_GRANTS"] = "serial"
+        fixture = C.CDLL(None)
+        fixture.cx_test_can_mode.argtypes = [C.c_int]
+        fixture.cx_test_can_attempts.restype = C.c_int
+        plugin = Plugin("serial")
+        handle = plugin.call("can_open", "cppux-test-can")
+        assert isinstance(handle, Handle), handle
+        try:
+            answer = plugin.call("can_send", handle, 0x123, b"data")
+            assert answer.get("ok"), answer
+            assert fixture.cx_test_can_attempts() == 3
+            fixture.cx_test_can_mode(1)
+            answer = plugin.call("can_send", handle, 0x123, b"data")
+            assert answer["err"].startswith("timeout:"), answer
+            fixture.cx_test_can_mode(2)
+            answer = plugin.call("can_send", handle, 0x123, b"data")
+            assert answer["err"].startswith("io:"), answer
+            assert plugin.call("close", handle)["ok"]
+        finally:
+            handle.release()
+    elif "--denied" in sys.argv:
         os.environ["CPPUX_GRANTS"] = ""
         for plugin, method, args in (("serial", "open", ("/dev/null",)),
                                      ("apps", "terminate", (12345,)),
