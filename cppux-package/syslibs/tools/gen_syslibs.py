@@ -410,6 +410,8 @@ def plugin_cmake(lib):
     n=lib.name
     win=" ".join(WIN_LIBS.get(n,[]))
     mac=" ".join('"-framework {}"'.format(f) for f in MAC_FRAMEWORKS.get(n,[]))
+    if n == "auth":
+        mac += " pam"  # macOS ships PAM; CX_HAVE_PAM enables its backend.
     lin=set(LINUX_LIBS.get(n,[]))
     blocks=[]
     def guard(flag, body):
