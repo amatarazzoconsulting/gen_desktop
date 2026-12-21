@@ -75,7 +75,8 @@ MAC_FRAMEWORKS={"power":["IOKit","CoreFoundation"],"display":["CoreGraphics","Co
 LINUX_LIBS={"midi":["asound"],"audio":["asound"],"clipboard":["X11"],"notify":["dbus-1"],
  "auth":["pam","ssl","crypto"],"speech":["speechd"],"crypto":["ssl","crypto"],
  "input":["X11"],"vision":["dl"]}
-WIN_LIBS.update({"notify":["windowsapp"],"auth":["windowsapp"],"haptics":["xinput"]})
+WIN_LIBS.update({"notify":["windowsapp"],"auth":["windowsapp"],"haptics":["xinput"],
+ "sensors":["sensorsapi", "portabledeviceguids", "ole32", "propsys"]})
 MAC_FRAMEWORKS["display"]=["CoreGraphics","CoreFoundation","IOKit"]
 MAC_FRAMEWORKS["camera"]=["AVFoundation","Foundation"]
 
@@ -443,6 +444,7 @@ endif()
 target_include_directories(cx_{n} PRIVATE ${{CXSYS_INCLUDE}})
 set_target_properties(cx_{n} PROPERTIES OUTPUT_NAME "{n}" CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 if(WIN32)
+  target_compile_definitions(cx_{n} PRIVATE NOMINMAX)
   target_link_libraries(cx_{n} PRIVATE {win})
 elseif(APPLE)
   target_link_libraries(cx_{n} PRIVATE {mac})
