@@ -3,7 +3,7 @@
 #include <cmath>
 #include <random>
 using namespace cppux; using namespace cppux::sys;
-namespace {
+namespace {       
 std::mt19937_64& rng(){ static std::mt19937_64 r{std::random_device{}()}; return r; }
 double A(const value* a,size_t n,size_t i,double d=0){ return i<n?a[i].as_num(d):d; }
 value unary(std::string_view m,double x){
