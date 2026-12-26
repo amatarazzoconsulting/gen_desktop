@@ -10,7 +10,7 @@
 #
 # Exit codes: 0 ok · 1 validation · 2 usage · 4 compile/link · 6 asset
 #             7 acquisition · 8 package/image · 10 missing dependency.
-
+    
 import argparse
 import colorsys
 import hashlib
