@@ -1,16 +1,33 @@
-name: Unzip Files
+name: Unzip Uploaded Files
 
 on:
   push:
     paths:
-      - '**.zip' # Triggers whenever a zip file is pushed
+      - '**.zip' # Triggers whenever a zip file is uploaded/pushed anywhere in the repo
+  workflow_dispatch: # Allows you to also trigger this manually from the Actions tab
+
+permissions:
+  contents: write # Required so the workflow can commit the unzipped files back
 
 jobs:
-  extract:
+  unzip:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Unzip archive
-        run: unzip -o path/to/archive.zip -d destination/folder
+      - name: Extract zip files and clean up
+        run: |
+          find . -name "*.zip" -not -path "./.git/*" | while read zipfile; do
+            dir=$(dirname "$zipfile")
+            unzip -o "$zipfile" -d "$dir"
+            rm "$zipfile"
+          done
+
+      - name: Commit and push extracted files
+        run: |
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "github-actions[bot]"
+          git add .
+          git diff-index --quiet HEAD || git commit -m "Extract uploaded zip files"
+          git push
