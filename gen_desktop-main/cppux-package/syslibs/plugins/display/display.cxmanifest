@@ -1,0 +1,36 @@
+{
+  "name": "display",
+  "abi": 1,
+  "kind": "library",
+  "level": "L1",
+  "group": "desktop",
+  "capability": null,
+  "platforms": [
+    "linux",
+    "windows",
+    "macos"
+  ],
+  "backends": {
+    "linux": "DRM/wl-output",
+    "windows": "EnumDisplay",
+    "macos": "CoreGraphics"
+  },
+  "async": [],
+  "universal": [
+    "available",
+    "caps",
+    "backend",
+    "version"
+  ],
+  "entry_points": {
+    "monitors": "(...)->any",
+    "primary": "(...)->any",
+    "set_rotation": "(...)->any",
+    "brightness": "(...)->any",
+    "set_brightness": "(...)->any",
+    "available": "()->bool",
+    "caps": "()->record",
+    "backend": "()->string",
+    "version": "()->string"
+  }
+}

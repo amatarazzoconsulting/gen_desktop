@@ -1,0 +1,39 @@
+{
+  "name": "session",
+  "abi": 1,
+  "kind": "library",
+  "level": "L1",
+  "group": "desktop",
+  "capability": null,
+  "platforms": [
+    "linux",
+    "windows",
+    "macos"
+  ],
+  "backends": {
+    "linux": "logind",
+    "windows": "Win32",
+    "macos": "launchd"
+  },
+  "async": [],
+  "universal": [
+    "available",
+    "caps",
+    "backend",
+    "version"
+  ],
+  "entry_points": {
+    "current_user": "(...)->any",
+    "start": "(...)->any",
+    "lock": "(...)->any",
+    "logout": "(...)->any",
+    "tray": "(...)->any",
+    "autostart": "(...)->any",
+    "single_instance": "(...)->any",
+    "idle": "(...)->any",
+    "available": "()->bool",
+    "caps": "()->record",
+    "backend": "()->string",
+    "version": "()->string"
+  }
+}

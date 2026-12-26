@@ -1,0 +1,38 @@
+{
+  "name": "speech",
+  "abi": 1,
+  "kind": "library",
+  "level": "L3",
+  "group": "data",
+  "capability": "speech",
+  "platforms": [
+    "linux",
+    "macos"
+  ],
+  "backends": {
+    "linux": "POSIX espeak/espeak-ng or spd-say process adapter (TTS only)",
+    "macos": "POSIX espeak/espeak-ng or spd-say process adapter (TTS only)"
+  },
+  "async": [
+    "speak"
+  ],
+  "universal": [
+    "available",
+    "caps",
+    "backend",
+    "version"
+  ],
+  "entry_points": {
+    "wake_word": "(...)->any",
+    "listen": "(...)->any",
+    "stop_listening": "(...)->any",
+    "speak": "(...)->any cb(any,string)",
+    "stop_speaking": "(...)->any",
+    "barge_in": "(...)->any",
+    "voices": "(...)->any",
+    "available": "()->bool",
+    "caps": "()->record",
+    "backend": "()->string",
+    "version": "()->string"
+  }
+}

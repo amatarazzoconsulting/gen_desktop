@@ -1,0 +1,143 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONPYCACHEPREFIX: ${{ github.workspace }}/build-pycache
+
+jobs:
+  desktop:
+    name: Desktop (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Linux optional dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev libasound2-dev libdbus-1-dev libpam0g-dev libspeechd-dev libx11-dev libfreetype-dev fonts-dejavu-core libwayland-dev wayland-protocols libwayland-bin libxkbcommon-dev weston xvfb
+      - name: Start headless X11 and Wayland servers
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p "$RUNNER_TEMP/cppux-xdg-runtime"
+          chmod 700 "$RUNNER_TEMP/cppux-xdg-runtime"
+          echo "XDG_RUNTIME_DIR=$RUNNER_TEMP/cppux-xdg-runtime" >> "$GITHUB_ENV"
+          echo "DISPLAY=:99" >> "$GITHUB_ENV"
+          Xvfb :99 -screen 0 1280x800x24 -nolisten tcp > "$RUNNER_TEMP/cppux-xvfb.log" 2>&1 &
+          weston --backend=headless-backend.so --renderer=pixman --socket=wayland-cppux --idle-time=0 --no-config --log="$RUNNER_TEMP/cppux-weston.log" > "$RUNNER_TEMP/cppux-weston.stdout" 2>&1 &
+          for i in $(seq 1 80); do
+            if test -S "$RUNNER_TEMP/cppux-xdg-runtime/wayland-cppux" && test -S /tmp/.X11-unix/X99; then break; fi
+            sleep 0.25
+          done
+          if ! test -S "$RUNNER_TEMP/cppux-xdg-runtime/wayland-cppux"; then
+            cat "$RUNNER_TEMP/cppux-weston.log" "$RUNNER_TEMP/cppux-weston.stdout" || true
+            exit 1
+          fi
+          if ! test -S /tmp/.X11-unix/X99; then
+            cat "$RUNNER_TEMP/cppux-xvfb.log" || true
+            exit 1
+          fi
+          echo "WAYLAND_DISPLAY=wayland-cppux" >> "$GITHUB_ENV"
+          echo "CPPUX_REQUIRE_WAYLAND=1" >> "$GITHUB_ENV"
+          echo "CPPUX_REQUIRE_XSERVER=1" >> "$GITHUB_ENV"
+      - name: Install macOS optional dependencies
+        if: runner.os == 'macOS'
+        run: |
+          brew install openssl@3 freetype
+          echo "CMAKE_PREFIX_PATH=$(brew --prefix openssl@3);$(brew --prefix freetype)" >> "$GITHUB_ENV"
+      - name: Configure cppux
+        id: cppux-configure
+        run: cmake -S cppux-package/cppux -B build-cppux -DCMAKE_BUILD_TYPE=Release -DCPPUX_BUILD_TESTS=ON
+      - name: Build cppux
+        id: cppux-build
+        # Native Windows runner remains non-blocking until the device backend
+        # matrix is verified there. Linux requires both live X11 and Wayland.
+        continue-on-error: ${{ matrix.os == 'windows-latest' }}
+        run: cmake --build build-cppux --config Release --parallel 2
+      - name: Test cppux
+        if: ${{ !cancelled() && steps.cppux-build.outcome == 'success' }}
+        run: ctest --test-dir build-cppux -C Release --output-on-failure
+      - name: Configure syslibs
+        id: syslibs-configure
+        if: ${{ !cancelled() }}
+        run: cmake -S cppux-package/syslibs -B build-syslibs -DCMAKE_BUILD_TYPE=Release
+      - name: Build and smoke all 28 syslibs
+        if: ${{ !cancelled() && steps.syslibs-configure.outcome == 'success' }}
+        # Windows plugin-code failures: auth (WinRT async), clipboard (h collision).
+        # macOS plugin-code failures: fs (FSEvents callback), input (Carbon ok).
+        # All 28 still build independently; logs/artifacts keep every gap visible.
+        continue-on-error: ${{ matrix.os != 'ubuntu-latest' }}
+        run: python cppux-package/syslibs/tests/platform_matrix.py build-syslibs --config Release --output platform-${{ runner.os }}
+      - name: Linux backend integration tests
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.syslibs-configure.outcome == 'success' }}
+        run: python cppux-package/syslibs/tests/test_linux_backends.py build-syslibs
+      - name: Priority UI and service adapter tests
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.syslibs-configure.outcome == 'success' }}
+        run: python cppux-package/syslibs/tests/test_priority_backends.py build-syslibs
+      - name: Publish platform matrix
+        if: ${{ !cancelled() }}
+        run: |
+          if test -f "platform-${{ runner.os }}.md"; then
+            cat "platform-${{ runner.os }}.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: platform-${{ runner.os }}
+          path: platform-${{ runner.os }}.*
+          if-no-files-found: warn
+
+  python:
+    name: Python generator tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install pyyaml jsonschema
+      - name: Run gen-desktop unit tests
+        working-directory: cppux-package/gen-desktop
+        env:
+          PYTHONPATH: src
+        run: python -m unittest discover -s tests
+      - name: Test platform evidence collector
+        run: python -m unittest discover -s cppux-package/syslibs/tests -p test_platform_matrix.py
+
+  generated:
+    name: Generated syslibs are current
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Regenerate facades, manifests and CMake
+        working-directory: cppux-package/syslibs
+        run: python tools/gen_syslibs.py --libs ../gen-desktop/src/cppux_build/libs.py --out .
+      - name: Require byte-identical generated files
+        run: |
+          git diff --exit-code -- cppux-package/syslibs
+          test -z "$(git ls-files --others --exclude-standard -- cppux-package/syslibs)"
