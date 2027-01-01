@@ -4,13 +4,13 @@ on:
   push:
     branches: [main]
     paths:
-      - "gen_desktop-main/cppux-package/cppux/**"
-      - "gen_desktop-main/cppux-package/syslibs/**"
+      - "cppux-package/cppux/**"
+      - "cppux-package/syslibs/**"
       - ".github/workflows/syslibs-platform.yml"
   pull_request:
     paths:
-      - "gen_desktop-main/cppux-package/cppux/**"
-      - "gen_desktop-main/cppux-package/syslibs/**"
+      - "cppux-package/cppux/**"
+      - "cppux-package/syslibs/**"
       - ".github/workflows/syslibs-platform.yml"
   workflow_dispatch:
 
@@ -46,25 +46,25 @@ jobs:
             libspeechd-dev libx11-dev libfreetype-dev libwayland-dev wayland-protocols \
             libxkbcommon-dev pkg-config
       - name: Configure plugin tree
-        run: cmake -S gen_desktop-main/cppux-package/syslibs -B build-syslibs -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S cppux-package/syslibs -B build-syslibs -DCMAKE_BUILD_TYPE=Release
       - name: Build and ABI-smoke all plugins
         env:
           RUNNER_OS: ${{ runner.os }}
         run: |
-          python gen_desktop-main/cppux-package/syslibs/tests/platform_matrix.py \
+          python cppux-package/syslibs/tests/platform_matrix.py \
             build-syslibs --config Release \
             --output "platform-${{ runner.os }}"
       - name: Run filesystem watcher integration test
         run: |
-          cmake -S gen_desktop-main/cppux-package/syslibs/tests \
+          cmake -S cppux-package/syslibs/tests \
             -B build-syslib-tests -DCMAKE_BUILD_TYPE=Release
           cmake --build build-syslib-tests --config Release
           ctest --test-dir build-syslib-tests -C Release --output-on-failure
       - name: Run Linux adapter integration tests
         if: runner.os == 'Linux'
         run: |
-          python gen_desktop-main/cppux-package/syslibs/tests/test_linux_backends.py build-syslibs
-          python gen_desktop-main/cppux-package/syslibs/tests/test_priority_backends.py build-syslibs
+          python cppux-package/syslibs/tests/test_linux_backends.py build-syslibs
+          python cppux-package/syslibs/tests/test_priority_backends.py build-syslibs
       - name: Upload per-plugin build results
         if: always()
         uses: actions/upload-artifact@v4

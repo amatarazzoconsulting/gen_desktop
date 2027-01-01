@@ -853,6 +853,7 @@ The native CPPUX library includes:
 - Backend registry and headless rendering.
 - Font management and text layout.
 - Native vector canvas.
+- In-process desktop workspace host with managed panes, painted title bars/taskbar, focus/z-order and window controls.
 - Paths, curves, gradients, clipping, transforms, layers, shadows, and hit testing.
 - Image and icon drawing.
 - A separately built VM canvas plugin.
@@ -913,6 +914,20 @@ The native C++ canvas does provide static-layer support and image/icon drawing. 
 Linux x86_64 was built and tested. Windows and macOS source implementations are included, but have not yet been cross-compiled and validated as part of this test run.
 
 ---
+
+## Desktop host boundary
+
+The native package now includes an in-process retained desktop workspace host
+for multiple panes, title bars, taskbar activation, focus/z-order, and basic
+window controls. Its Linux API explicitly selects a Wayland `xdg-shell` client
+or the X11/X-server client (`backend_kind::wayland` and `backend_kind::xserver`),
+with automatic selection preferring Wayland, then X11, then headless. The
+`lib::ui` system plugin is linked to this native host and provides a tested
+subset of layout, controls, focus, scrolling and window lifecycle operations.
+This is a client-side application workspace, not a Wayland compositor, an
+OS-level window manager, or a process supervisor. The Wayland build requires
+its optional development packages and must be certified in a live compositor
+CI run; the local container used for this update lacked those packages.
 
 ## Roadmap
 
