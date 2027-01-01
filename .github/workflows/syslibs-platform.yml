@@ -59,7 +59,7 @@ jobs:
           cmake -S gen_desktop-main/cppux-package/syslibs/tests \
             -B build-syslib-tests -DCMAKE_BUILD_TYPE=Release
           cmake --build build-syslib-tests --config Release
-          ctest --test-dir build-syslib-tests --config Release --output-on-failure
+          ctest --test-dir build-syslib-tests -C Release --output-on-failure
       - name: Run Linux adapter integration tests
         if: runner.os == 'Linux'
         run: |
