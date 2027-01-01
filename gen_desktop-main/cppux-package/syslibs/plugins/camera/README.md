@@ -59,6 +59,14 @@ block briefly on I/O and should not be called from the UI thread for large
 workloads.
 
 
+## Capture contract
+
+`open(device_id[, width, height])` returns a handle and the negotiated capture
+dimensions. `frame(handle)` returns `{width, height, data}`, where `data` is a
+row-major RGBA byte array. `close(handle)` stops capture; releasing the handle
+also closes the session. On macOS, first use may prompt for camera access and
+the host app must include `NSCameraUsageDescription` in its Info.plist.
+
 
 ## Build
 

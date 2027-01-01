@@ -78,7 +78,7 @@ LINUX_LIBS={"midi":["asound"],"audio":["asound"],"clipboard":["X11"],"notify":["
 WIN_LIBS.update({"notify":["windowsapp"],"auth":["windowsapp"],"haptics":["xinput"],
  "sensors":["sensorsapi", "portabledeviceguids", "ole32", "propsys"]})
 MAC_FRAMEWORKS["display"]=["CoreGraphics","CoreFoundation","IOKit"]
-MAC_FRAMEWORKS["camera"]=["AVFoundation","Foundation"]
+MAC_FRAMEWORKS["camera"]=["AVFoundation","Foundation","CoreMedia","CoreVideo"]
 
 VERB_DOCS = {
  "available":"Reports whether a backend for this library is usable on the current platform.",
@@ -428,6 +428,16 @@ Callbacks contain an `event` and `path`; event names are native-backend
 notifications, so consumers should re-enumerate the watched directory when
 they need a complete current view. Windows reports `rescan` if its native
 notification buffer overflows.
+"""
+    if lib.name == "camera":
+        extra = """
+## Capture contract
+
+`open(device_id[, width, height])` returns a handle and the negotiated capture
+dimensions. `frame(handle)` returns `{width, height, data}`, where `data` is a
+row-major RGBA byte array. `close(handle)` stops capture; releasing the handle
+also closes the session. On macOS, first use may prompt for camera access and
+the host app must include `NSCameraUsageDescription` in its Info.plist.
 """
     return f'''# lib::{lib.name} - {lib.level} {lib.group} system library
 

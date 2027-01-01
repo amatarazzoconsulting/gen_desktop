@@ -1,5 +1,4 @@
-// camera — linux/mobile: V4L2 mmap capture · macos: AVFoundation device enumeration
-// (capture pipeline pending, backend_mac.mm) · windows: MediaFoundation pending.
+// camera — linux/mobile: V4L2 mmap capture · macOS: AVFoundation · Windows: pending.
 // open/frame need the `camera` grant. `available` is the universal probe (deduped).
 #include <cppux/abi/syslib.hpp>
 #include <filesystem>
