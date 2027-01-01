@@ -1,5 +1,12 @@
 #include <cppux/abi/syslib.hpp>
 #include <cppux/abi/proc.hpp>
+#if defined(CXSYS_WINDOWS)
+void cppux_sys_register_net_win(cppux::sys::facade&);
+void cppux_sys_register_net(cppux::sys::facade& fx) { cppux_sys_register_net_win(fx); }
+#elif defined(CXSYS_MACOS)
+void cppux_sys_register_net_mac(cppux::sys::facade&);
+void cppux_sys_register_net(cppux::sys::facade& fx) { cppux_sys_register_net_mac(fx); }
+#else
 #if defined(CXSYS_LINUX)
 #include <ifaddrs.h>
 #include <net/if.h>
@@ -167,3 +174,4 @@ void cppux_sys_register_net(cppux::sys::facade& fx) {
   (void)fx;
 #endif
 }
+#endif
