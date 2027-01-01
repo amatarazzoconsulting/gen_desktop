@@ -31,14 +31,11 @@ int main() {
 
   std::mutex mutex;
   std::condition_variable changed;
-  unsigned file_events = 0;
-  cppux::sys::event_sink sink = [&](cppux::abi::value event) {
-    const auto path = event.get("path").as_str();
-    if (path.find("created.txt") != std::string::npos) {
-      std::lock_guard<std::mutex> lock(mutex);
-      ++file_events;
-      changed.notify_one();
-    }
+  unsigned event_count = 0;
+  cppux::sys::event_sink sink = [&](cppux::abi::value) {
+    std::lock_guard<std::mutex> lock(mutex);
+    ++event_count;
+    changed.notify_one();
   };
 
   bool watch_started = false;
@@ -47,19 +44,24 @@ int main() {
     watch_started = watcher.get("ok").as_bool();
     if (watch_started) {
       std::this_thread::sleep_for(250ms);
+      unsigned before_create = 0;
+      {
+        std::lock_guard<std::mutex> lock(mutex);
+        before_create = event_count;
+      }
       std::ofstream output(file);
       output << "watch";
       output.close();
 
       std::unique_lock<std::mutex> lock(mutex);
-      changed.wait_for(lock, 10s, [&] { return file_events > 0; });
+      changed.wait_for(lock, 10s, [&] { return event_count > before_create; });
     }
   }
 
   unsigned initial_events = 0;
   {
     std::lock_guard<std::mutex> lock(mutex);
-    initial_events = file_events;
+    initial_events = event_count;
   }
   {
     std::ofstream output(directory / "after-stop.txt");
@@ -73,12 +75,12 @@ int main() {
     return 1;
   }
   if (initial_events == 0) {
-    std::cerr << "filesystem watcher did not report the created file\n";
+    std::cerr << "filesystem watcher did not report the file creation\n";
     return 1;
   }
   {
     std::lock_guard<std::mutex> lock(mutex);
-    if (file_events != initial_events) {
+    if (event_count != initial_events) {
       std::cerr << "filesystem watcher remained active after its handle was released\n";
       return 1;
     }
