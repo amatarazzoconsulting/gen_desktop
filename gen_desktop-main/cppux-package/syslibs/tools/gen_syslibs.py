@@ -418,6 +418,17 @@ ALSA ports and sends note-on/off, control-change, pitch-bend, and clock events.
 `learn` callbacks are not implemented in this output-only adapter. Builds
 without ALSA support report unavailable rather than pretending to send MIDI.
 """
+    if lib.name == "fs":
+        extra = """
+## Filesystem watcher lifecycle
+
+`watch(path, callback_handle)` returns a handle that keeps the subscription
+active. Releasing that handle stops the native watcher and joins its worker.
+Callbacks contain an `event` and `path`; event names are native-backend
+notifications, so consumers should re-enumerate the watched directory when
+they need a complete current view. Windows reports `rescan` if its native
+notification buffer overflows.
+"""
     return f'''# lib::{lib.name} - {lib.level} {lib.group} system library
 
 {SUMMARY.get(lib.name, "System library.")}

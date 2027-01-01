@@ -71,6 +71,15 @@ block briefly on I/O and should not be called from the UI thread for large
 workloads.
 
 
+## Filesystem watcher lifecycle
+
+`watch(path, callback_handle)` returns a handle that keeps the subscription
+active. Releasing that handle stops the native watcher and joins its worker.
+Callbacks contain an `event` and `path`; event names are native-backend
+notifications, so consumers should re-enumerate the watched directory when
+they need a complete current view. Windows reports `rescan` if its native
+notification buffer overflows.
+
 
 ## Build
 

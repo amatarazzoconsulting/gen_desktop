@@ -26,23 +26,24 @@ struct watch_box{
   std::atomic<bool> cancel{false}; std::thread th;
 #if defined(CXSYS_WINDOWS)
   HANDLE dir=INVALID_HANDLE_VALUE;
+  HANDLE event=nullptr;
 #elif defined(CXSYS_MACOS)
-  FSEventStreamRef stream=nullptr; CFRunLoopRef loop=nullptr;
+  FSEventStreamRef stream=nullptr;
 #else
   int fd=-1;
 #endif
   ~watch_box(){ cancel=true;
 #if defined(CXSYS_WINDOWS)
     if(dir!=INVALID_HANDLE_VALUE) CancelIoEx(dir,nullptr);
-#elif defined(CXSYS_MACOS)
-    if(stream){FSEventStreamStop(stream);FSEventStreamInvalidate(stream);FSEventStreamRelease(stream);}
-    if(loop) CFRunLoopStop(loop);
-#else
-    if(fd>=0) close(fd);
 #endif
     if(th.joinable()) th.join();
 #if defined(CXSYS_WINDOWS)
+    if(event) CloseHandle(event);
     if(dir!=INVALID_HANDLE_VALUE) CloseHandle(dir);
+#elif defined(CXSYS_MACOS)
+    if(stream){FSEventStreamInvalidate(stream);FSEventStreamRelease(stream);}
+#else
+    if(fd>=0) close(fd);
 #endif
   }
 };
@@ -52,17 +53,51 @@ value do_watch(const std::string& path,event_sink fn){
   box->dir=CreateFileW(widen(path).c_str(),FILE_LIST_DIRECTORY,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
     nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OVERLAPPED,nullptr);
   if(box->dir==INVALID_HANDLE_VALUE) return ioerr("watch: CreateFile "+path);
-  box->th=std::thread([box,path,fn]{ alignas(DWORD) char buf[4096]; OVERLAPPED ov{}; ov.hEvent=CreateEventW(nullptr,TRUE,FALSE,nullptr);
-    while(!box->cancel){ DWORD got=0;
-      if(!ReadDirectoryChangesW(box->dir,buf,sizeof buf,TRUE,FILE_NOTIFY_CHANGE_FILE_NAME|FILE_NOTIFY_CHANGE_DIR_NAME|FILE_NOTIFY_CHANGE_LAST_WRITE|FILE_NOTIFY_CHANGE_SIZE,&got,&ov,nullptr)) break;
-      DWORD w=WaitForSingleObject(ov.hEvent,200); if(w==WAIT_TIMEOUT) continue;
-      if(w!=WAIT_OBJECT_0||!GetOverlappedResult(box->dir,&ov,&got,FALSE)) break; ResetEvent(ov.hEvent);
+  box->event=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+  if(!box->event) return ioerr("watch: CreateEvent");
+  box->th=std::thread([watch=box.get(),path,fn]{
+    alignas(DWORD) char buf[4096];
+    OVERLAPPED ov{};
+    ov.hEvent=watch->event;
+    while(!watch->cancel){
+      ResetEvent(ov.hEvent);
+      const BOOL requested=ReadDirectoryChangesW(
+        watch->dir,buf,sizeof buf,TRUE,
+        FILE_NOTIFY_CHANGE_FILE_NAME|FILE_NOTIFY_CHANGE_DIR_NAME|
+        FILE_NOTIFY_CHANGE_LAST_WRITE|FILE_NOTIFY_CHANGE_SIZE,
+        nullptr,&ov,nullptr);
+      if(!requested&&GetLastError()!=ERROR_IO_PENDING) break;
+      DWORD wait=WAIT_TIMEOUT;
+      while(wait==WAIT_TIMEOUT&&!watch->cancel) wait=WaitForSingleObject(ov.hEvent,200);
+      if(watch->cancel){
+        CancelIoEx(watch->dir,&ov);
+        WaitForSingleObject(ov.hEvent,INFINITE);
+        break;
+      }
+      if(wait!=WAIT_OBJECT_0) break;
+      DWORD got=0;
+      if(!GetOverlappedResult(watch->dir,&ov,&got,FALSE)){
+        const DWORD error=GetLastError();
+        if(error==ERROR_NOTIFY_ENUM_DIR){
+          fn(rec({{"event",value("rescan")},{"path",value(path)}}));
+          continue;
+        }
+        if(error==ERROR_OPERATION_ABORTED&&watch->cancel) break;
+        break;
+      }
       auto* ni=reinterpret_cast<FILE_NOTIFY_INFORMATION*>(buf);
-      for(;;){ std::string name=narrow(std::wstring(ni->FileName,ni->FileNameLength/2));
-        const char* ev=ni->Action==FILE_ACTION_ADDED?"create":ni->Action==FILE_ACTION_REMOVED?"delete":ni->Action==FILE_ACTION_MODIFIED?"modify":"rename";
-        fn(rec({{"event",value(ev)},{"path",value(path+"\\"+name)}}));
-        if(!ni->NextEntryOffset) break; ni=reinterpret_cast<FILE_NOTIFY_INFORMATION*>(reinterpret_cast<char*>(ni)+ni->NextEntryOffset); } }
-    CloseHandle(ov.hEvent); });
+      for(;;){
+        std::string name=narrow(std::wstring(ni->FileName,ni->FileNameLength/2));
+        const char* event=ni->Action==FILE_ACTION_ADDED?"create":
+          ni->Action==FILE_ACTION_REMOVED?"delete":
+          ni->Action==FILE_ACTION_MODIFIED?"modify":"rename";
+        fn(rec({{"event",value(event)},{"path",value(path+"\\"+name)}}));
+        if(!ni->NextEntryOffset) break;
+        ni=reinterpret_cast<FILE_NOTIFY_INFORMATION*>(
+          reinterpret_cast<char*>(ni)+ni->NextEntryOffset);
+      }
+    }
+  });
 #elif defined(CXSYS_MACOS)
   CFStringRef cfpath=CFStringCreateWithCString(nullptr,path.c_str(),kCFStringEncodingUTF8);
   CFArrayRef paths=CFArrayCreate(nullptr,(const void**)&cfpath,1,&kCFTypeArrayCallBacks);
@@ -76,17 +111,19 @@ value do_watch(const std::string& path,event_sink fn){
     &ctx,paths,kFSEventStreamEventIdSinceNow,0.2,kFSEventStreamCreateFlagNone);
   CFRelease(paths); CFRelease(cfpath);
   if(!box->stream) return ioerr("watch: FSEventStreamCreate");
-  box->th=std::thread([box]{ box->loop=CFRunLoopGetCurrent();
-    FSEventStreamScheduleWithRunLoop(box->stream,box->loop,kCFRunLoopDefaultMode);
-    FSEventStreamStart(box->stream); CFRunLoopRun(); });
+  box->th=std::thread([watch=box.get()]{ auto* loop=CFRunLoopGetCurrent();
+    FSEventStreamScheduleWithRunLoop(watch->stream,loop,kCFRunLoopDefaultMode);
+    if(!FSEventStreamStart(watch->stream)) return;
+    while(!watch->cancel) CFRunLoopRunInMode(kCFRunLoopDefaultMode,0.2,true);
+    FSEventStreamStop(watch->stream); });
 #else
   box->fd=inotify_init1(IN_NONBLOCK|IN_CLOEXEC);
   if(box->fd<0) return errno_fail("inotify_init1");
   if(inotify_add_watch(box->fd,path.c_str(),IN_CREATE|IN_DELETE|IN_MODIFY|IN_MOVED_FROM|IN_MOVED_TO|IN_CLOSE_WRITE)<0){
     close(box->fd); box->fd=-1; return errno_fail("inotify_add_watch "+path); }
-  box->th=std::thread([box,path,fn]{ alignas(inotify_event) char buf[4096];
-    while(!box->cancel){ pollfd pf{box->fd,POLLIN,0}; int pr=poll(&pf,1,200); if(pr<=0) continue;
-      ssize_t k=read(box->fd,buf,sizeof buf); if(k<=0) continue;
+  box->th=std::thread([watch=box.get(),path,fn]{ alignas(inotify_event) char buf[4096];
+    while(!watch->cancel){ pollfd pf{watch->fd,POLLIN,0}; int pr=poll(&pf,1,200); if(pr<=0) continue;
+      ssize_t k=read(watch->fd,buf,sizeof buf); if(k<=0) continue;
       for(char* p=buf;p<buf+k;){ auto* ev=reinterpret_cast<inotify_event*>(p);
         const char* name=ev->mask&IN_CREATE?"create":ev->mask&(IN_DELETE|IN_MOVED_FROM)?"delete":ev->mask&IN_MOVED_TO?"rename":"modify";
         fn(rec({{"event",value(name)},{"path",value(path+"/"+(ev->len?ev->name:""))}}));

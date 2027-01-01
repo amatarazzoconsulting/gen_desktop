@@ -54,6 +54,12 @@ jobs:
           python gen_desktop-main/cppux-package/syslibs/tests/platform_matrix.py \
             build-syslibs --config Release \
             --output "platform-${{ runner.os }}"
+      - name: Run filesystem watcher integration test
+        run: |
+          cmake -S gen_desktop-main/cppux-package/syslibs/tests \
+            -B build-syslib-tests -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-syslib-tests --config Release
+          ctest --test-dir build-syslib-tests --config Release --output-on-failure
       - name: Run Linux adapter integration tests
         if: runner.os == 'Linux'
         run: |
