@@ -4,6 +4,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <dispatch/dispatch.h>
 #include <mutex>
 #include <vector>
 
@@ -69,7 +70,7 @@ struct camera {
   AVCaptureSession* session=nil;
   AVCaptureVideoDataOutput* output=nil;
   CxCameraDelegate* delegate=nil;
-  NSOperationQueue* queue=nil;
+  dispatch_queue_t queue=nullptr;
 
   void close(){
     {
@@ -79,14 +80,11 @@ struct camera {
     capture.changed.notify_all();
     if(session&&session.isRunning) [session stopRunning];
     if(output) [output setSampleBufferDelegate:nil queue:nil];
-    if(queue){
-      [queue cancelAllOperations];
-      [queue waitUntilAllOperationsAreFinished];
-    }
+    if(queue) dispatch_sync(queue, ^{});
     if(session){ [session release]; session=nil; }
     if(output){ [output release]; output=nil; }
     if(delegate){ [delegate release]; delegate=nil; }
-    if(queue){ [queue release]; queue=nil; }
+    if(queue){ dispatch_release(queue); queue=nullptr; }
   }
 
   ~camera(){ close(); }
@@ -186,8 +184,11 @@ value open_camera(const std::string& device_id,int width,int height){
   }
   capture->delegate=[[CxCameraDelegate alloc] init];
   capture->delegate->state=&capture->capture;
-  capture->queue=[[NSOperationQueue alloc] init];
-  capture->queue.maxConcurrentOperationCount=1;
+  capture->queue=dispatch_queue_create("com.cppux.camera.capture",DISPATCH_QUEUE_SERIAL);
+  if(!capture->queue){
+    [capture->session commitConfiguration];
+    return ioerr("camera: cannot create capture queue");
+  }
   [capture->output setSampleBufferDelegate:capture->delegate queue:capture->queue];
   [capture->session addOutput:capture->output];
   [capture->session commitConfiguration];
