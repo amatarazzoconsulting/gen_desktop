@@ -13,7 +13,7 @@ This directory is generated from `cppux_build/libs.py` by
 |---|---|
 | linux | ffplay subprocess adapter (default output; per-stream gain) |
 | windows | unsupported (typed failure) |
-| macos | ffplay subprocess adapter (default output; per-stream gain) |
+| macos | AVAudioPlayer/CoreAudio (default output; per-stream gain) |
 | mobile | unsupported (typed failure) |
 
 On a platform with no backend, `available()` is false and every call returns a
@@ -63,12 +63,13 @@ workloads.
 
 ## Adapter contract and limits
 
-The current adapter launches `ffplay` as a child process for local file playback.
-`set_volume` applies software gain to the next playback stream; it is not the
-system master-volume control. Only the `default` output device is accepted.
-The adapter does not enumerate/select PipeWire or PulseAudio sinks, capture
-microphone input, or provide a native Windows audio backend. `available()` is
-true only when `ffplay` is discoverable in `PATH`.
+Linux launches `ffplay` as a child process for local file playback; `available()`
+is true only when `ffplay` is discoverable in `PATH`. macOS uses
+`AVAudioPlayer` for local-file playback and CoreAudio to enumerate output
+devices. `set_volume` applies per-stream software gain, not system master
+volume. Both adapters accept only the `default` output device. Neither adapter
+selects a named output, captures microphone input, or provides a native Windows
+backend; Windows and mobile are unsupported.
 
 
 ## Build

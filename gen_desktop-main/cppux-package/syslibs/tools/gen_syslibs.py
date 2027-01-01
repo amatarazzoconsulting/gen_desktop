@@ -68,7 +68,7 @@ WIN_LIBS={"system":["advapi32"],"apps":["shell32","ole32"],"net":["iphlpapi","wl
  "audio":["winmm"],"midi":["winmm"],"serial":["ws2_32"],"crypto":["bcrypt"],"ai":["ws2_32"]}
 MAC_FRAMEWORKS={"power":["IOKit","CoreFoundation"],"display":["CoreGraphics","CoreFoundation"],
  "input":["IOKit","CoreGraphics","Carbon","CoreFoundation"],"clipboard":["AppKit"],
- "notify":["UserNotifications","Foundation"],"audio":["CoreAudio","AudioToolbox","AppKit"],
+ "notify":["UserNotifications","Foundation"],"audio":["CoreAudio","AudioToolbox","AVFoundation","Foundation"],
  "midi":["CoreMIDI","CoreFoundation"],"crypto":["Security"],"auth":["LocalAuthentication","Foundation"],
  "speech":["AVFoundation","Foundation"],"haptics":["CoreHaptics","Foundation"],"fs":["CoreServices"],
  "net":["CoreWLAN","Foundation"],"session":["CoreGraphics"]}
@@ -374,12 +374,13 @@ compositor/window-manager implementation.
         extra = """
 ## Adapter contract and limits
 
-The current adapter launches `ffplay` as a child process for local file playback.
-`set_volume` applies software gain to the next playback stream; it is not the
-system master-volume control. Only the `default` output device is accepted.
-The adapter does not enumerate/select PipeWire or PulseAudio sinks, capture
-microphone input, or provide a native Windows audio backend. `available()` is
-true only when `ffplay` is discoverable in `PATH`.
+Linux launches `ffplay` as a child process for local file playback; `available()`
+is true only when `ffplay` is discoverable in `PATH`. macOS uses
+`AVAudioPlayer` for local-file playback and CoreAudio to enumerate output
+devices. `set_volume` applies per-stream software gain, not system master
+volume. Both adapters accept only the `default` output device. Neither adapter
+selects a named output, captures microphone input, or provides a native Windows
+backend; Windows and mobile are unsupported.
 """
     elif lib.name == "ai":
         extra = """
@@ -561,7 +562,9 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
 endif()
 add_library(cx_{n} SHARED {n}.cpp backend.cpp)
 if(APPLE AND EXISTS "${{CMAKE_CURRENT_SOURCE_DIR}}/backend_mac.mm")
+  enable_language(OBJCXX)
   target_sources(cx_{n} PRIVATE backend_mac.mm)
+  set_target_properties(cx_{n} PROPERTIES OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED ON)
 endif(){native_windows}
 if(NOT CXSYS_INCLUDE)
   set(CXSYS_INCLUDE "${{CMAKE_CURRENT_SOURCE_DIR}}/../../include")

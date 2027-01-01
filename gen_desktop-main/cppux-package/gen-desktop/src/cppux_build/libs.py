@@ -62,7 +62,7 @@ CATALOG: dict[str, Lib] = {
    "play stop volume set_volume devices output_device",
    platforms=("linux", "macos"),
    linux="ffplay subprocess adapter (default output; per-stream gain)",
-   macos="ffplay subprocess adapter (default output; per-stream gain)"),
+   macos="AVAudioPlayer/CoreAudio (default output; per-stream gain)"),
  "net": L("net","L0","foundation","net.connect",
    "status online metered interfaces wireless_state networks connect disconnect",
    asyncs={"connect"},

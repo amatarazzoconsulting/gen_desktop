@@ -11,7 +11,7 @@
   ],
   "backends": {
     "linux": "ffplay subprocess adapter (default output; per-stream gain)",
-    "macos": "ffplay subprocess adapter (default output; per-stream gain)"
+    "macos": "AVAudioPlayer/CoreAudio (default output; per-stream gain)"
   },
   "async": [],
   "universal": [

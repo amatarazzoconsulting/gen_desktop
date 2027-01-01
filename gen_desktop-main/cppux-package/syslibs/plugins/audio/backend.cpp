@@ -2,6 +2,10 @@
 // It reports availability only when a real player is discoverable; software
 // volume is applied to each new playback stream and is not system master volume.
 #include <cppux/abi/syslib.hpp>
+#if defined(CXSYS_MACOS)
+void cppux_sys_register_audio_mac(cppux::sys::facade&);
+void cppux_sys_register_audio(cppux::sys::facade& fx){ cppux_sys_register_audio_mac(fx); }
+#else
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
@@ -70,10 +74,16 @@ value stop_player() {
     for (int i = 0; i < 20; ++i) {
       pid_t rc = waitpid(static_cast<pid_t>(pid), &status, WNOHANG);
       if (rc == pid || (rc < 0 && errno == ECHILD)) return ok();
+      if (rc < 0 && errno != EINTR) return errno_fail("waitpid audio player");
       usleep(10000);
     }
-    kill(static_cast<pid_t>(pid), SIGKILL);
-    while (waitpid(static_cast<pid_t>(pid), &status, 0) < 0 && errno == EINTR) {}
+    if (kill(static_cast<pid_t>(pid), SIGKILL) != 0 && errno != ESRCH)
+      return errno_fail("kill audio player");
+    for(;;){
+      pid_t rc=waitpid(static_cast<pid_t>(pid),&status,0);
+      if(rc==pid||(rc<0&&errno==ECHILD)) break;
+      if(rc<0&&errno!=EINTR) return errno_fail("waitpid audio player");
+    }
   }
   return ok();
 #else
@@ -128,7 +138,8 @@ value call(std::string_view m, const value* a, size_t n) {
     if (!fs::is_regular_file(path, ec)) return notfound("audio file " + path);
     const std::string player = find_executable("ffplay");
     if (player.empty()) return unsupported("install ffmpeg/ffplay to enable audio playback");
-    stop_player();
+    value stopped=stop_player();
+    if(!stopped.get("ok").as_bool()) return stopped;
     const int volume = g_volume.load();
     const std::string filter = "volume=" + std::to_string(volume) + "%";
     pid_t pid = fork();
@@ -158,3 +169,4 @@ void cppux_sys_register_audio(cppux::sys::facade& fx) {
                 {"named_devices", value(false)}, {"system_volume_control", value(false)}});
   }});
 }
+#endif
