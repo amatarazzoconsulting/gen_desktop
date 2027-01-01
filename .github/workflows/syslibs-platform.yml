@@ -1,0 +1,71 @@
+name: System library platform matrix
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "gen_desktop-main/cppux-package/cppux/**"
+      - "gen_desktop-main/cppux-package/syslibs/**"
+      - ".github/workflows/syslibs-platform.yml"
+  pull_request:
+    paths:
+      - "gen_desktop-main/cppux-package/cppux/**"
+      - "gen_desktop-main/cppux-package/syslibs/**"
+      - ".github/workflows/syslibs-platform.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: syslibs-platform-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plugins:
+    name: Plugins (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Linux native dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev libasound2-dev libdbus-1-dev libpam0g-dev \
+            libspeechd-dev libx11-dev libfreetype-dev libwayland-dev wayland-protocols \
+            libxkbcommon-dev pkg-config
+      - name: Configure plugin tree
+        run: cmake -S gen_desktop-main/cppux-package/syslibs \
+          -B build-syslibs -DCMAKE_BUILD_TYPE=Release
+      - name: Build and ABI-smoke all plugins
+        env:
+          RUNNER_OS: ${{ runner.os }}
+        run: |
+          python gen_desktop-main/cppux-package/syslibs/tests/platform_matrix.py \
+            build-syslibs --config Release \
+            --output "platform-${{ runner.os }}"
+      - name: Run Linux adapter integration tests
+        if: runner.os == 'Linux'
+        run: |
+          python gen_desktop-main/cppux-package/syslibs/tests/test_linux_backends.py build-syslibs
+          python gen_desktop-main/cppux-package/syslibs/tests/test_priority_backends.py build-syslibs
+      - name: Upload per-plugin build results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: syslibs-${{ runner.os }}
+          path: |
+            platform-${{ runner.os }}.json
+            platform-${{ runner.os }}.md
+          if-no-files-found: warn

@@ -41,17 +41,25 @@ value read_image(){ if(!OpenClipboard(nullptr)) return ioerr("OpenClipboard");
     r=rec({{"width",value(double(w))},{"height",value(double(hh))},{"data",data}});
   } else r=unsupported("read_image: only 32bpp BI_RGB DIB supported");
   GlobalUnlock(h); CloseClipboard(); return r; }
-value write_image(const value& img){ int w=int(img.get("width").as_num()), h=int(img.get("height").as_num());
-  if(w<=0||h<=0) return invalid("write_image: {width,height,data RGBA}");
-  size_t pxsz=size_t(w*h)*4; HGLOBAL h=GlobalAlloc(GMEM_MOVEABLE,sizeof(BITMAPINFOHEADER)+pxsz);
-  if(!h) return ioerr("GlobalAlloc"); auto* bi=(BITMAPINFOHEADER*)GlobalLock(h);
-  bi->biSize=sizeof(BITMAPINFOHEADER); bi->biWidth=w; bi->biHeight=h; bi->biPlanes=1; bi->biBitCount=32;
+value write_image(const value& img){ int w=int(img.get("width").as_num()), height=int(img.get("height").as_num());
+  if(w<=0||height<=0) return invalid("write_image: {width,height,data RGBA}");
+  const auto& src=img.get("data").as_arr();
+  if(size_t(w)>SIZE_MAX/size_t(height)/4||src.size()<size_t(w)*size_t(height)*4)
+    return invalid("write_image: RGBA data length does not match dimensions");
+  size_t pxsz=size_t(w)*size_t(height)*4;
+  if(pxsz>MAXDWORD||pxsz>SIZE_MAX-sizeof(BITMAPINFOHEADER))
+    return invalid("write_image: image is too large for CF_DIB");
+  HGLOBAL bitmap=GlobalAlloc(GMEM_MOVEABLE,sizeof(BITMAPINFOHEADER)+pxsz);
+  if(!bitmap) return ioerr("GlobalAlloc"); auto* bi=(BITMAPINFOHEADER*)GlobalLock(bitmap);
+  if(!bi){ GlobalFree(bitmap); return ioerr("GlobalLock"); }
+  bi->biSize=sizeof(BITMAPINFOHEADER); bi->biWidth=w; bi->biHeight=height; bi->biPlanes=1; bi->biBitCount=32;
   bi->biCompression=BI_RGB; bi->biSizeImage=DWORD(pxsz); bi->biXPelsPerMeter=bi->biYPelsPerMeter=0; bi->biClrUsed=bi->biClrImportant=0;
-  auto* px=(uint8_t*)(bi+1); auto& src=img.get("data").as_arr();
-  for(int y=0;y<h;++y){ int dy=h-1-y; for(int x=0;x<w;++x){ size_t si=(size_t(y*w)+x)*4, di=(size_t(dy*w)+x)*4;
+  auto* px=(uint8_t*)(bi+1);
+  for(int y=0;y<height;++y){ int dy=height-1-y; for(int x=0;x<w;++x){ size_t si=(size_t(y)*size_t(w)+size_t(x))*4, di=(size_t(dy)*size_t(w)+size_t(x))*4;
     px[di]=uint8_t(src[si+2].as_num());px[di+1]=uint8_t(src[si+1].as_num());px[di+2]=uint8_t(src[si].as_num());px[di+3]=uint8_t(src[si+3].as_num()); } }
-  GlobalUnlock(h); if(!OpenClipboard(nullptr)){ GlobalFree(h); return ioerr("OpenClipboard"); }
-  EmptyClipboard(); SetClipboardData(CF_DIB,h); CloseClipboard(); return ok(); }
+  GlobalUnlock(bitmap); if(!OpenClipboard(nullptr)){ GlobalFree(bitmap); return ioerr("OpenClipboard"); }
+  EmptyClipboard(); if(!SetClipboardData(CF_DIB,bitmap)){ GlobalFree(bitmap); CloseClipboard(); return ioerr("SetClipboardData"); }
+  CloseClipboard(); return ok(); }
 value call(std::string_view m,const value* a,size_t n){
   if(m=="read_text") return read_text();
   if(m=="write_text"){ if(n<1) return invalid("write_text: (text)"); return write_text(a[0].as_str()); }
