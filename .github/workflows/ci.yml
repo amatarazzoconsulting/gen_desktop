@@ -43,6 +43,8 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/cppux-xdg-runtime"
           chmod 700 "$RUNNER_TEMP/cppux-xdg-runtime"
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/cppux-xdg-runtime"
+          export DISPLAY=:99
           echo "XDG_RUNTIME_DIR=$RUNNER_TEMP/cppux-xdg-runtime" >> "$GITHUB_ENV"
           echo "DISPLAY=:99" >> "$GITHUB_ENV"
           Xvfb :99 -screen 0 1280x800x24 -nolisten tcp > "$RUNNER_TEMP/cppux-xvfb.log" 2>&1 &
