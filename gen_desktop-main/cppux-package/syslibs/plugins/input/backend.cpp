@@ -67,7 +67,7 @@ value pointer_warp(double x,double y){
 #if defined(CXSYS_WINDOWS)
   return SetCursorPos(int(x),int(y))?ok():ioerr("SetCursorPos");
 #elif defined(CXSYS_MACOS)
-  CGWarpMouseCursorPosition(CGPointMake(x,y)); CGAssociateMouseAndMouseCursorPosition(true); return ok();
+  CGWarpMouseCursorPosition(CGPointMake(x,y)); CGAssociateMouseAndMouseCursorPosition(true); return cppux::abi::ok();
 #elif defined(CX_HAVE_X11)
   Display* d=XOpenDisplay(nullptr); if(!d) return ioerr("XOpenDisplay");
   XWarpPointer(d,None,DefaultRootWindow(d),0,0,0,0,int(x),int(y)); XFlush(d); XCloseDisplay(d); return ok();

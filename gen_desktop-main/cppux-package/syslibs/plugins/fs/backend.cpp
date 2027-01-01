@@ -67,9 +67,9 @@ value do_watch(const std::string& path,event_sink fn){
   CFStringRef cfpath=CFStringCreateWithCString(nullptr,path.c_str(),kCFStringEncodingUTF8);
   CFArrayRef paths=CFArrayCreate(nullptr,(const void**)&cfpath,1,&kCFTypeArrayCallBacks);
   auto* fnheap=new event_sink(fn);
-  FSEventStreamContext ctx{0,fnheap,nullptr,nullptr,[](const void* p){
+  FSEventStreamContext ctx{0,fnheap,nullptr,[](const void* p){
     delete static_cast<const event_sink*>(p);
-  }};
+  },nullptr};
   box->stream=FSEventStreamCreate(nullptr,[](ConstFSEventStreamRef,void* info,size_t num,void* paths_,const FSEventStreamEventFlags*,const FSEventStreamEventId*){
       auto* sink=static_cast<event_sink*>(info); char** ps=static_cast<char**>(paths_);
       for(size_t i=0;i<num;++i)(*sink)(rec({{"event",value("modify")},{"path",value(ps[i])}})); },

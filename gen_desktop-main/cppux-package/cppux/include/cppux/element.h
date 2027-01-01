@@ -80,6 +80,8 @@ public:
   using handler = std::function<void(const serialized_event&)>;
   explicit element(std::string tag);
   virtual ~element() = default;
+  element(const element&) = delete;
+  element& operator=(const element&) = delete;
 
   // ---- tree ----
   element* parent() const { return parent_; }

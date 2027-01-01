@@ -14,6 +14,7 @@
 #if defined(CXSYS_WINDOWS)
 #include <windows.h>
 #if defined(CX_HAVE_WINRT)
+#include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Security.Credentials.UI.h>
 #endif
 #endif

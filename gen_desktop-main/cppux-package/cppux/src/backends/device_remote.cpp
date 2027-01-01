@@ -1,6 +1,6 @@
 // device_remote.cpp — the PDF's shared-memory client, exposed as a *device*.
 #include "cppux/backend/device.h"
-#ifdef CPPUX_HAS_POSIX_SHM
+#if CPPUX_HAS_POSIX_SHM
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <fcntl.h>
@@ -12,7 +12,7 @@ namespace cppux {
 namespace {
 /// True when a CPPUX desktop manager has published its rendezvous segment.
 bool desktop_present() {
-#ifdef CPPUX_HAS_POSIX_SHM
+#if CPPUX_HAS_POSIX_SHM
   int fd = shm_open("/cppux_desktop", O_RDONLY, 0);
   if (fd < 0) return false;
   close(fd); return true;
