@@ -202,10 +202,7 @@ value open_camera(const std::string& requested_id,int requested_width,int reques
     UINT32 stride=0;
     hr=current_type->GetUINT32(MF_MT_DEFAULT_STRIDE,&stride);
     if(SUCCEEDED(hr)) capture->stride=static_cast<LONG>(stride);
-    else{
-      hr=MFGetStrideForBitmapInfoHeader(MFVideoFormat_RGB32,capture->width,&capture->stride);
-      if(FAILED(hr)) return ioerr(hr_message("calculate RGB32 stride",hr));
-    }
+    else capture->stride=LONG(capture->width*4);
     if(std::abs(capture->stride)<LONG(capture->width*4))
       return ioerr("camera: invalid RGB32 frame stride");
 
