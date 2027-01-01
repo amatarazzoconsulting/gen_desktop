@@ -3,12 +3,22 @@
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/keysym.h>
+#include <chrono>
 #include <clocale>
+#include <thread>
 #include <string_view>
 #include "cppux/text/utf8.h"
 
 namespace cppux {
 namespace {
+Display* open_x11_display() {
+  for (int attempt = 0; attempt < 25; ++attempt) {
+    if (Display* display = XOpenDisplay(nullptr)) return display;
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  return nullptr;
+}
+
 uint16_t xsym_to_key(KeySym k) {
   if (k>=XK_a&&k<=XK_z) return uint16_t(k-XK_a+uint16_t(key::a));
   if (k>=XK_A&&k<=XK_Z) return uint16_t(k-XK_A+uint16_t(key::a));
@@ -36,7 +46,7 @@ class x11_window : public device_window {
   } surf_{this};
 public:
   x11_window(const window_desc& d) : w_(d.width), h_(d.height), px_(size_t(w_)*h_*4,0xFF) {
-    dpy_ = XOpenDisplay(nullptr); if(!dpy_) return;
+    dpy_ = open_x11_display(); if(!dpy_) return;
     int scr = DefaultScreen(dpy_);
     win_ = XCreateSimpleWindow(dpy_, RootWindow(dpy_,scr),
              d.x<0?0:d.x, d.y<0?0:d.y, w_, h_, 0,
@@ -65,7 +75,7 @@ public:
       XCloseDisplay(dpy_);
     }
   }
-  bool valid() const { return dpy_!=nullptr; }
+  bool valid() const { return dpy_ != nullptr && win_ != 0; }
   surface* get_surface() override {return &surf_;}
   void present(const rect*) override {
     if(!dpy_) return;
@@ -178,7 +188,7 @@ public:
 } // anon
 void register_backend_x11_device() {
   device_registry::instance().add({
-    "x11", 80, []{ Display* d = XOpenDisplay(nullptr); if (!d) return false; XCloseDisplay(d); return true; },
+    "x11", 80, []{ Display* d = open_x11_display(); if (!d) return false; XCloseDisplay(d); return true; },
     []{ return std::make_unique<x11_device>(); },
     "X11 window (works without a CPPUX desktop manager)"
   });
