@@ -46,8 +46,7 @@ jobs:
             libspeechd-dev libx11-dev libfreetype-dev libwayland-dev wayland-protocols \
             libxkbcommon-dev pkg-config
       - name: Configure plugin tree
-        run: cmake -S gen_desktop-main/cppux-package/syslibs \
-          -B build-syslibs -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S gen_desktop-main/cppux-package/syslibs -B build-syslibs -DCMAKE_BUILD_TYPE=Release
       - name: Build and ABI-smoke all plugins
         env:
           RUNNER_OS: ${{ runner.os }}
