@@ -76,6 +76,7 @@ LINUX_LIBS={"midi":["asound"],"audio":["asound"],"clipboard":["X11"],"notify":["
  "auth":["pam","ssl","crypto"],"speech":["speechd"],"crypto":["ssl","crypto"],
  "input":["X11"],"vision":["dl"]}
 WIN_LIBS.update({"notify":["windowsapp"],"auth":["windowsapp"],"haptics":["xinput"],
+ "camera":["mf","mfplat","mfreadwrite","mfuuid","ole32"],
  "sensors":["sensorsapi", "portabledeviceguids", "ole32", "propsys"]})
 MAC_FRAMEWORKS["display"]=["CoreGraphics","CoreFoundation","IOKit"]
 MAC_FRAMEWORKS["camera"]=["AVFoundation","Foundation","CoreMedia","CoreVideo"]
@@ -546,6 +547,13 @@ def plugin_cmake(lib):
             "endif()",
             "target_link_libraries(cx_ui PRIVATE cppux)",
         ])
+    native_windows = ""
+    if n == "camera":
+        native_windows = "\n"+"\n".join([
+            'if(WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/backend_win.cpp")',
+            "  target_sources(cx_camera PRIVATE backend_win.cpp)",
+            "endif()",
+        ])
     return f'''# AUTO-GENERATED — {n} ({lib.level})
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   cmake_minimum_required(VERSION 3.20)
@@ -554,7 +562,7 @@ endif()
 add_library(cx_{n} SHARED {n}.cpp backend.cpp)
 if(APPLE AND EXISTS "${{CMAKE_CURRENT_SOURCE_DIR}}/backend_mac.mm")
   target_sources(cx_{n} PRIVATE backend_mac.mm)
-endif()
+endif(){native_windows}
 if(NOT CXSYS_INCLUDE)
   set(CXSYS_INCLUDE "${{CMAKE_CURRENT_SOURCE_DIR}}/../../include")
 endif()

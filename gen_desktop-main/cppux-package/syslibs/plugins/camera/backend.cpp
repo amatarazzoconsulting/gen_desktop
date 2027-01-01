@@ -1,10 +1,13 @@
-// camera — linux/mobile: V4L2 mmap capture · macOS: AVFoundation · Windows: pending.
+// camera — linux/mobile: V4L2 mmap capture · macOS: AVFoundation · Windows: Media Foundation.
 // open/frame need the `camera` grant. `available` is the universal probe (deduped).
 #include <cppux/abi/syslib.hpp>
 #include <filesystem>
 #if defined(CXSYS_MACOS)
 void cppux_sys_register_camera_mac(cppux::sys::facade&);
 void cppux_sys_register_camera(cppux::sys::facade& fx){ cppux_sys_register_camera_mac(fx); }
+#elif defined(CXSYS_WINDOWS)
+void cppux_sys_register_camera_win(cppux::sys::facade&);
+void cppux_sys_register_camera(cppux::sys::facade& fx){ cppux_sys_register_camera_win(fx); }
 #elif defined(CXSYS_HAVE_POSIX)
 #include <linux/videodev2.h>
 #include <sys/ioctl.h>
