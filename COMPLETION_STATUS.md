@@ -224,3 +224,161 @@ fail when Wayland is unavailable; it must not fall back to X11 or headless.
 - `cppux-package/syslibs/tests/test_priority_backends.py`
 - `cppux-package/syslibs/tests/test_linux_backends.py`
 - `cppux-package/gen-desktop/src/cppux_build/libs.py`
+
+
+
+
+The sandbox has network access — I'll pull the full repo down and analyze it properly (static checks, tests, and code review) rather than just skimming pages.
+# gen_desktop — Full Audit (completeness, bugs, cross‑platform, feature inventory)
+
+**Method:** I pulled the full `main` tree (291 files, ~39.7k lines), read every Python module in `cppux_build`, the root `gen_desktop.py`, the CI workflows, `COMPLETION_STATUS.md`, and key docs; I **executed** the Python test suite (31/32 pass on py3.10; the 1 error is a sandbox `jsonschema` native-dep issue, not repo code), ran the `conform` command, generated code from the emitters to inspect output, disassembled VM bytecode, and ran the root tool against the repo's own first sample. I could **not** compile the C++20 tree here (sandbox has GCC 8.3, no coroutines), so native claims below are from source review + the repo's own test reports, marked as such.
+
+---
+
+## 1. What the repo actually is (structural finding #1)
+
+There are **two divergent front ends** living in one repo:
+
+| | Root `gen_desktop.py` | `cppux-package/gen-desktop` (`cppux_build`) |
+|---|---|---|
+| Version | **2.0.0**, single file, stdlib + PyYAML | **1.0.0**, modular package, py≥3.11, PyYAML + jsonschema |
+| Focus | CSS-like styling engine (selectors, themes, tokens), SVG preview, LOWL/`gen_kernel` image chain | CXScript compiler (AOT/VM/hybrid), 18 commands, 14 package formats, OS images |
+| Packaging | tar/zip/cxpkg only; others **honestly refuse** (`E820 recipe not implemented`) | 14 formats attempted, several broken (below) |
+| Images | Consumes **signed kernel manifest** from `gen_kernel` (sha256 + fallback kernel + ISA CPU-guard init), `grub-mkrescue` ISO, qcow2/vmdk/vdi/vhdx via qemu-img; USB deliberately excluded → `gen_media` | Builds kernels itself, apt-get driver injection, grub/systemd-boot/limine, direct `dd` USB |
+| YAML dialect | `themes/styles/tokens/runtime` | schema **rejects those keys** (`additionalProperties: false`) |
+
+The README documents the *package*, but after the Jan 1 "flatten" commit there is **no `pyproject.toml` at the root**, so the advertised `pip install -e .` quick start fails at the repo root. `samples.md` targets the *root* tool's dialect. This split is the biggest organizational completeness problem: docs, samples, schema, and CI each describe a different subset.
+
+---
+
+## 2. Feature inventory (what exists)
+
+**Compiler front end (`cppux_build`, 18 commands):** `build, fetch, lint, fonts, schema, migrate, preview, dis, bytecode, package, image, component, plugin, repo, icons, libs, conform, doctor`.
+- YAML loader: `extends` merge (replace/append/by_name), profiles, board files, `$token` resolution, tab rejection.
+- JSON-Schema (draft 2020-12) + semantic validation: 12 kinds (incl. `mobile`, `ai_desktop`), roles, renders, arch/board consistency, widget bounds, biometrics policy gates (on-device, no frame retention, opt-out, notice), capability gates (`system.run` allow-lists, `shell=True` grant), VM sandbox rules, shell-only-on-Linux, image-requires-Linux.
+- **CXScript**: Python-like DSL — `def/on/visit/if/while/for/match/try/global/nonlocal/await/lambda`, f-strings, records, `??`, `?.`, chained comparisons, import contracts with signatures + callbacks. Dual backend: AOT C++20 (coroutines for `await`) and CXB1 bytecode (77 opcodes, container writer/reader, disassembler), hybrid mode.
+- **Dependency contract**: tool registry with per-OS install hints, `--download` authorization, sha256 pinning, 512MB/64M caps, http refusal, archive traversal/symlink rejection, lockfile (`cppux.lock.json`), offline mode. This is genuinely well done.
+- Toolchains: 7 arches (x86_64→s390x), GCC/Clang/MSVC/clang-cl, cross triples, sysroot, LTO, sanitizers, `--linker` → `-fuse-ld` (correctly rejected for MSVC), multi-config artifact discovery.
+- Assets: SVG path parser (M/L/H/V/C/S/Q/T/A/Z, arcs, implicit repetition) + scanline rasterizer → A8 atlases; Material icon fetch/cache/offline fallback + Apache-2.0 NOTICE; WAV validation; manifest with sha256/bytes.
+- Scaffolding: CRTP component template + C ABI shim (`CPPUX_EXPORT_SYNC/ASYNC`), consumer bridges with ABI/signature checks, `--from-import` scaffolding.
+- Boot artifacts: systemd units, kiosk launch, boot2qt include, autostart `.desktop`, board rotation/DRM connector env.
+- `libs` catalog: **28 libraries, 398 functions**, levels L0–L3, capability mapping, per-platform backend registry, `conform` harness.
+
+**Native CPPUX (`cppux-package/cppux`, C++20):** vector canvas (paths, curves, arcs, gradients, clipping, transforms, opacity, shadows, layers, hit-testing, image/icon draw); element/CSS property system; font manager + layout with FreeType/CoreText/DirectWrite/GDI/builtin backends and a native `.cxf` format + `gen_font` converter; **in-process desktop manager** (multi-window, painted titlebars/taskbar, focus/z-order, drag/resize, min/max/close); backends: X11 (XIM/UTF-8), Wayland **client** (xdg-shell, shm, xkb), Win32, Cocoa, headless, remote (tiny); **46-op VM canvas plugin** with ABI-2 host contract (`register_native/unregister_native/publish_surface`, init rollback, in-flight drain on unregister); 50-case test suite (passes under Xvfb per repo report).
+
+**Syslibs (28 C-ABI plugins):** generated facades/manifests/READMEs (`gen_syslibs.py`, CI enforces byte-identical regeneration), typed `unsupported:` failures, capability negotiation. Real Linux adapters: UI subset (7 layouts, 8 controls, keyboard nav, window ops), AI (Unix-socket JSONL with deadlines/1MiB cap), audio (ffplay), speech (espeak/spd-say), MIDI (ALSA out), fs/inotify, NM networking, PAM, D-Bus notify, procfs system, serial/SocketCAN, V4L2 camera. Mac `.mm` backends (audio, auth, camera, clipboard, haptics, net, notify) and Win backends (camera, clipboard) exist. Linux: 28/28 build + ABI smoke, 24 backend tests + 7 priority tests pass (repo report; CI runs them).
+
+**Root v2 tool additionally:** full CSS-ish style engine (shorthand expansion, selector matching, theme chains, contrast checks), SVG preview renderer, `gen_kernel` manifest verification + CPU-guard initramfs + fallback boot entry + VM media + footprint budgets, component/icon/theme commands, migration.
+
+**Docs/CI:** ~450KB of docs (manual, CXScript spec, plugin build, vector graphics, AI copilot design, 186KB system-components spec); 3-OS CI with Xvfb + headless Weston, `CPPUX_REQUIRE_WAYLAND/XSERVER`, platform evidence matrix, generated-file drift gate.
+
+---
+
+## 3. Bugs — verified by execution
+
+These I reproduced, not speculated:
+
+1. **Multi-module builds emit invalid C++ (P0).** `codegen.py:64,66` and `vmgen.py:39` join with a **literal `\n` two-character string** instead of a newline. Generated `app.cpp` for 2 AOT modules contains `...register_handlers(app);\n  cppux_gen::mod_b...` — a stray backslash. Any build with ≥2 AOT or ≥2 VM modules cannot compile. Single-module tests mask it.
+2. **Every AOT comparison is uncompilable (P0).** `1 < 2` emits `cx::chain_step(value(1.0), value(2.0), "<", _c0)` — `_c0` is **never declared**. Since the parser routes *all* comparisons through `Chain`, no nontrivial AOT script compiles.
+3. **AOT string literals are unescaped (P0).** `"say \"hello\" now"` emits `value("say "hello" now")`. Also the lexer drops escape semantics (`\n` becomes `n`).
+4. **`visit` lambdas contain the entire header block (P0).** `lam_body()` joins `inner.out`, which still includes `HDR` — `#include <coroutine>` and `using cx::value;` land *inside* lambda bodies. Ill-formed C++.
+5. **VM comparisons are semantically broken (P0, static-stack proof).** Disassembly of `x = 1 < 2`: `CONST 1; DUP; CONST 2; LT; JMP_IF_FALSE; POP; JMP; STORE_LOCAL`. With pop-on-jump semantics the true path stores **nothing** (underflow); with peek semantics it stores `1`, not `true`. Related: `JMP_IF_FALSE` is used with incompatible stack contracts across `if/while` vs `and/or/chain`; `match` success paths leak the subject; `for…break` skips the iterator `POP`. No VM exists to execute any of this, and tests only round-trip the container — so none of it is caught.
+6. **The root tool rejects its own flagship sample (P0).** `gen_desktop.py lint samples.md#1 --strict` → dozens of `E601 literal secret forbidden` on **design tokens** (`tokens.color.bg: "#eef2f7"`, spacing, fonts — the secret scanner appears to treat the `tokens` map as credentials), plus `E311 bad shorthand 'border: 1px solid {color.line}'` (token interpolation not applied before shorthand expansion). `preview` exits 1 and produces no PNG. The documented happy path fails on the repo's own content.
+7. **`conform` fails its own invariants:** `ui: L0 must cover mobile`, `audio: L0 must cover windows/mobile` — the catalog violates the mandate the command enforces.
+8. **Material icon fetch is broken by default:** `PINNED_TAG="v1.0.0"` **does not exist** (GitHub API 404; real tags are v2.1.3/4.x…), and the URL omits the category directory (`src/<category>/<name>/...`). Online fetch always fails → only the 12 hardcoded fallback icons ever work.
+9. **Python tests:** 31/32 pass; coverage is regression-shaped (merges, naming, runtime-root wiring, archive safety) — **zero tests compile generated C++ or execute bytecode**, which is exactly where bugs 1–5 live.
+
+## 4. Bugs — high-confidence static findings
+
+**Packaging (`package.py`):**
+- `_msi`: WiX **v3 schema** with the **v4 `wix build` CLI**, and `ComponentGroupRef Id="Files"` references a group that is never defined → guaranteed failure.
+- `_rpm`: returns the **.spec file**, not the RPM; artifacts left in `~/rpmbuild`, never collected.
+- `_flatpak`: returns the manifest, no bundle/repo export; `command:`/install use `name` while the binary is `cpp_identifier(name)` — mismatch for any name with dots/dashes (same class of bug in `_nsis` shortcuts, `_snap` organize, `_oci` COPY).
+- `_nsis`: `WriteUninstaller` but **no uninstall section**; all recipes use unquoted `shell=True` f-strings → any path with spaces breaks (systemic across packaging/images).
+- `--sign` is accepted and **ignored everywhere**; `repo verify` is a print-stub; package-side `preview` is a **print-only stub** despite the README showing PNG output.
+- `deps.require` silently skips tools whose platform list excludes the host (e.g., `dpkg-deb` on Windows) → confusing downstream shell failures instead of clean diagnostics.
+
+**Images (`osimage.py`):**
+- **UEFI ISO bug:** `efi.img` is created in `img/` but `xorriso -e efi.img` resolves inside the `iso/` staging tree — it's never copied there → UEFI assembly fails.
+- **Installer mode is a façade:** init does `switch_root /mnt /sbin/init`, but the ISO root has no `/sbin/init`; `cppux-install` execs `cppux-installer-bin`, which is **never produced**. Live mode never mounts `rootfs.squashfs` (the app runs entirely from initramfs; the squashfs is dead weight).
+- Default session execs **`cage`, which is never installed into the rootfs**; `busybox` is optional and not in the required-deps list → an initramfs without it has no `/bin/sh` at all.
+- `media: usb` never builds the ISO it references (`write-usb.sh` points at a nonexistent file; `--usb-device` → E91A), then `dd`s to a device with no confirmation — inconsistent with the root tool's deliberate `gen_media` separation.
+- Dead code: `kernel_recipe(...) if False else {}` — board kernel recipes are never applied. Kernel/driver acquisition is **apt-get-only** (Debian-host dependency in a tool that advertises Fedora-friendly hints elsewhere). Limine emits a config but no boot binary; systemd-boot is x86-only and host-file-dependent.
+
+**Toolchain/codegen:**
+- MinGW cross to Windows emits **MSVC-style link inputs** (`cppux.lib`, `user32.lib`) to a g++ driver → link failure; default driver is `g++` even on Windows hosts.
+- `--render gtk` injects literal `$(pkg-config --libs gtk4)` into argv (no shell) **and** into CMake → broken; `qt` needs a nonexistent `libcppux-qt`; `drm`/`eink` renders have **no backend** in the native tree.
+- Generated CMake uses undefined `${CPPUX_INCLUDE}`/`${CPPUX_LIBS}`; `vm_config.json` records `jit` but the C++ `Config` never sets it.
+- `--download` for registry tools has **no pinned sha256 in `REG`** → E430 unless you supply a checksummed index or `--no-verify`; the CMake URL template (`{platform}-{arch}`) doesn't match real release asset names (e.g., `macos-universal`).
+
+**CXScript language gaps:** no implicit line-joining (multi-line calls/lists fail), no exception types in `except`, no default params/`*args`, no tuple unpacking in `for`, kwargs **flattened to positionals with names dropped** (both backends), computed record keys stringified as dataclass reprs (VM) or embedded as code-in-string (AOT), top-level non-assignment statements dropped (AOT), globals emitted before defs (order-dependent init breaks), `finally` not honored on return/exception paths, nested `def` closures always parented to `__main__` (can't capture enclosing locals), alt-pattern bindings emitted unconditionally.
+
+**Assets:** `_image()` wraps **raw PNG/JPEG bytes** in a `CPXIMG01` header and names it `.bgra` — there is no decoder; "RGBA image support" is contingent on a runtime that doesn't ship. `abi.consumer_bridge` does `info.abi` on what `require_symbol<cx_plugin_info()>` returns (a function pointer) — almost certainly wrong against any sane contract. `loader.extends` has no cycle guard.
+
+---
+
+## 5. What is NOT implemented (the honest gap list)
+
+The repo is unusually candid (`COMPLETION_STATUS.md`, README "Project status"), and my review confirms its admissions:
+
+1. **The runtime contract is absent.** Generated code includes `cppux_app.hpp`, `cppux/host.hpp`, `cppux/assets.h`, `cppux/icons.h`, `cppux/builtin/*.hpp`, `cppux/vm/vm.hpp` and links `libcppux`/`libcppux-vm`. **None exist in this repo** — the bundled native tree is the widget/canvas layer, not the app/host layer. `check_runtime` fails E602 even with `--cppux-source`. **No YAML→running-binary path closes from this repo alone.**
+2. **The production CXScript VM does not exist** (interpreter, AWAIT/coroutines, fuel, sandbox, hot-reload, baseline JIT). The 46-op canvas plugin and adapter are tested against **mock hosts** only.
+3. **No compositor/WM:** the desktop manager is an in-process workspace in one native toplevel; Wayland support is a *client*. `role: shell` + `render: drm` (the appliance story) has no DRM/KMS backend.
+4. Qt/GTK host modes, eink render, remote backend (944 bytes), mobile kind — flags/schema/catalog only.
+5. UI catalog: image widgets, canvas script widgets, menus, popovers, gauge/trend/sparkline charts, table/tree/tabs, modal prompts, accessibility semantics, IME, copilot controls → typed `unsupported`.
+6. Services: audio capture/master volume/PipeWire, speech recognition/wake-word, AI streaming (`on_text/on_ui/on_citation/on_tool`), MIDI input/learn — unsupported; AI needs an external socket service.
+7. Package signing, repo verification, golden-image preview tests, production SVG rasterizer (Cairo), VM bindings for `static_layer`/semantics/asset-lifetime — roadmap, unchecked.
+8. Installer binary, USB writer (package side), Windows/macOS validation — absent or non-blocking.
+
+---
+
+## 6. Cross-platform evaluation
+
+| Area | Linux | Windows | macOS |
+|---|---|---|---|
+| Native device backend | X11 tested (Xvfb, 50/50); Wayland client written, CI-gated, not yet run per status doc | Win32 present; **CI build `continue-on-error`**, unverified | Cocoa present; unverified |
+| Fonts | FreeType/builtin (+fontconfig/HarfBuzz optional) | DWrite/GDI present | CoreText present |
+| Syslibs | 28/28 build + smoke; 24+7 integration tests pass | Known failures: **auth (WinRT async), clipboard (`h` collision)**; non-blocking CI | Known failures: **fs (FSEvents callback), input (Carbon)**; non-blocking CI |
+| Cross-compile from Linux | native | **broken link flags** (MSVC libs fed to mingw g++) | needs SDK; untested |
+| Packaging | deb/appimage plausible; rpm/flatpak artifact bugs; snap partial | NSIS partial, **MSI broken** | macapp structurally OK; dmg/pkg untested, no codesign/notarization |
+| Images | grub live ISO closest to working (UEFI bug, installer façade); Debian-host-bound | n/a (correctly rejected) | n/a |
+| Arches | 7 triples + CPU flags + board checks; only x86_64 exercised | | |
+
+Net: **Linux-first with real evidence; Windows/macOS are source-complete-ish but explicitly unvalidated and partially broken**, and CI is designed to keep those gaps visible rather than gate on them. That's a legitimate staging strategy, but "cross-platform" today means "portable architecture, one verified platform."
+
+---
+
+## 7. Component scorecard
+
+| Component | Completeness | Confidence basis |
+|---|---|---|
+| Loader/schema/semantic validation (package) | **85%** | executed tests; minor gaps (applications unvalidated, extends cycles) |
+| Deps/acquire/security/lockfile | **90%** | executed; strongest module; checksum-registry gap |
+| CXScript lexer/parser/semantic | **70%** | executed; real grammar subset, escape/line-join bugs |
+| AOT emitter | **35–40%** | executed probes: comparisons/strings/visit/multi-module all emit invalid C++ |
+| VM bytecode compiler + container/disasm | **50%** | container solid; execution semantics demonstrably wrong; untestable without VM |
+| **VM runtime + app/host contract headers** | **0% in repo** | acknowledged boundary; blocks everything end-to-end |
+| Native canvas/element/text/desktop manager | **75–80%** | source + repo's 50/50 Xvfb report (not recompiled here) |
+| Backends | X11 80 / Wayland-client 60 / headless 90 / Win32 50 / Cocoa 50 / remote 10 / **DRM,Qt,GTK,eink 0** | source + CI design |
+| VM canvas plugin + adapter | **70% vs mocks; 0% vs production** | source + status doc |
+| Syslibs — Linux | **70%** (UI ~40% of its 68-fn catalog) | repo test reports + backend source |
+| Syslibs — Win/mac | **35–45%**, known compile failures | CI comments + source |
+| Assets/icons | **55%** | executed: material 404; rasterizer good; image decode absent |
+| Packaging | **45%** (3 formats solid, signing 0) | executed + static recipe analysis |
+| OS images (package) | **35–40%** | static: UEFI bug, installer/USB façades |
+| Root v2 tool (styles/preview/LOWL images) | **50%** | executed: own sample fails lint; image chain design is sound and `gen_kernel`-aligned |
+| Docs/CI | **80%** content, **60%** consistency | layout/dialect mismatches; CI matrix strong |
+
+**Whole-system verdict: ~55–60% of advertised scope, with the critical path open.** The front end, validation, security model, native Linux drawing/window layer, and plugin scaffolding are real and partially proven. But the product promise — *YAML + CXScript in → native app, package, bootable image out* — cannot complete today: the runtime/VM deliverable is missing, and even against a future runtime the AOT/VM codegen bugs (§3.1–5) would break most nontrivial scripts. The repo's own honesty about this is a genuine strength; the README's quick start and capability table nevertheless oversell what closes.
+
+---
+
+## 8. Prioritized recommendations
+
+**P0 — close the loop:** unify or explicitly version the two front ends (and fix root `pip install -e .` / sample dialect); vendor the runtime contract headers + a minimal reference VM (even a slow interpreter) so generated code can compile and execute in CI; fix the literal-`\n` joins, comparison codegen (both backends), string escaping, and visit-lambda header injection; add **golden tests that actually compile generated C++** against a stub runtime and **execute bytecode** against the reference VM; fix the root tool's secret-scanner false positives on design tokens and token-aware shorthand expansion.
+
+**P1 — make delivery real:** copy `efi.img` into the ISO tree; ship or generate `cppux-installer-bin`; require busybox and install `cage` into the rootfs (or document the compositor contract); collect RPM/Flatpak artifacts; rewrite WiX for v4 with a real component group; fix the Material tag/URL; correct mingw link flags and GTK pkg-config handling; wire `jit` into the C++ config; quote all shell recipes or move to argv lists.
+
+**P2 — breadth with evidence:** make Windows/macOS CI blocking per-backend as they're fixed (auth/clipboard/fs/input first); implement package signing + repo verification — this is a natural fit for your **genetic_cipher** stack (ML-DSA-87/SHA-384 signatures over `cxpkg` manifests and `cppux.lock.json`); keep the root tool's `gen_kernel` manifest contract as the single kernel authority and drop the package's parallel kernel-build path (or delegate it to `gen_kernel`); keep USB writing in `gen_media` and remove the package's raw `dd` path. The missing VM is also the blocker for your `gen_webserver` CXScript-handler story, so the reference VM pays off across the whole conglomerate, not just here.
+
+Happy to draft the concrete patches for any of the P0 items (the four codegen fixes are small, surgical diffs), or a stub `cppux_app.hpp`/`host.hpp` + mini-VM sufficient to make the golden-test loop real.
