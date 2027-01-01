@@ -397,6 +397,10 @@ private:
 // ---- arena: create<T>() returns a reference, add() adopts it. No double free. ----
 class CPPUX_API element_arena {
 public:
+  element_arena() = default;
+  element_arena(const element_arena&) = delete;
+  element_arena& operator=(const element_arena&) = delete;
+
   static element_arena& instance();
   template<class T, class... A> T& make(A&&... a) {
     auto p = std::make_unique<T>(std::forward<A>(a)...);
